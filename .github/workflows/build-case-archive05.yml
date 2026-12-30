@@ -1,0 +1,138 @@
+name: Build Case Archive Pass 05
+on:
+  push:
+    branches: [case-archive-pass05]
+    paths: ['.github/workflows/build-case-archive05.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create verified archive cards
+        run: |
+          python -m pip install Pillow
+          python tools/add_archival_cards.py
+      - name: Fetch exact Godot engine
+        run: |
+          mkdir -p /tmp/godot
+          gh release download 4.7.2-stable --repo godotengine/godot-builds --pattern Godot_v4.7.2-stable_linux.x86_64.zip --dir /tmp/godot
+          unzip -q /tmp/godot/*.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot_v4.7.2-stable_linux.x86_64
+          /tmp/godot/Godot_v4.7.2-stable_linux.x86_64 --version
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Import and validate native project
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT=/tmp/godot/Godot_v4.7.2-stable_linux.x86_64
+          rm -rf recovered/.godot
+          "$GODOT" --headless --path recovered --editor --import 2>&1 | tee /tmp/import.log
+          ! grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/import.log
+          cat > recovered/qa_pass05.gd <<'EOF'
+          extends SceneTree
+          func _initialize() -> void:
+              call_deferred("run")
+          func check(condition: bool, message: String) -> bool:
+              if not condition:
+                  push_error(message)
+                  quit(1)
+              return condition
+          func run() -> void:
+              var game = load("res://main.tscn").instantiate()
+              root.add_child(game)
+              await process_frame
+              if not check(game.records.size() == 34, "Expected 34 records"): return
+              for record in game.records:
+                  if not check(game.tex(record.id) != null, "Missing texture " + record.id): return
+              var before: int = game.credits
+              await game.open_pack()
+              if not check(game.pending.size() == 5 and game.credits == before - 250, "Pack purchase failed"): return
+              var cases = ["029", "030", "031", "032", "033"]
+              for i in range(5):
+                  game.pending[i] = {"id":cases[i], "finish":i % 4}
+              for i in range(5):
+                  await game.reveal_one()
+                  if not check(game.revealed == i + 1 and game.owned.has(cases[i]), "Reveal failed at " + str(i)): return
+                  game._next_record()
+                  await process_frame
+              if not check(game.state == "results", "Missing results"): return
+              game.finish_pack()
+              if not check(game.state == "shop" and game.pending.is_empty(), "Finish pack failed"): return
+              game._archive()
+              await process_frame
+              if not check(game.state == "archive", "Archive failed"): return
+              print("PASS: 34 textures, purchase, 5 individual reveals, 4 finishes, results, archive")
+              quit()
+          EOF
+          export XDG_DATA_HOME=/tmp/case-archive-test-save
+          timeout 120 "$GODOT" --headless --path recovered --script res://qa_pass05.gd 2>&1 | tee /tmp/qa.log
+          grep -F 'PASS: 34 textures' /tmp/qa.log
+          ! grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/qa.log
+          rm -f recovered/qa_pass05.gd recovered/qa_pass05.gd.uid
+      - name: Rebuild resource pack using original WASM runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT=/tmp/godot/Godot_v4.7.2-stable_linux.x86_64
+          cat parts/* > archive.zip
+          unzip -q archive.zip -d export
+          cat > recovered/export_presets.cfg <<'EOF'
+          [preset.0]
+          name="Web"
+          platform="Web"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter="*.json"
+          exclude_filter="gdre_export.log"
+          export_path="../export/index.pck"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=1
+          [preset.0.options]
+          variant/extensions_support=false
+          variant/thread_support=true
+          vram_texture_compression/for_desktop=true
+          vram_texture_compression/for_mobile=false
+          EOF
+          rm export/index.pck
+          "$GODOT" --headless --path recovered --export-pack Web "$PWD/export/index.pck" 2>&1 | tee /tmp/export.log
+          test -s export/index.pck
+          ! grep -E 'Parse Error|SCRIPT ERROR|Failed to load script|Export failed' /tmp/export.log
+          python - <<'PY'
+          import pathlib,re
+          p=pathlib.Path("export/index.html")
+          t=p.read_text()
+          t,n=re.subn(r'("index\.pck"\s*:\s*)\d+',lambda m:m[1]+str(pathlib.Path("export/index.pck").stat().st_size),t)
+          assert n==1, "Expected index.pck file-size entry"
+          p.write_text(t)
+          PY
+          (cd export && zip -q -r ../archive05.zip .)
+          rm -rf parts
+          mkdir parts
+          split -b 1572864 -d -a 2 archive05.zip parts/
+          cat parts/* | cmp archive05.zip -
+          unzip -tq archive05.zip
+      - name: Save tested source and export on Pass 05 branch
+        run: |
+          git config user.name 'Case Archive Build'
+          git config user.email 'case-archive-build@users.noreply.github.com'
+          git add -A parts recovered/cards.json recovered/assets/029.png recovered/assets/030.png recovered/assets/031.png recovered/assets/032.png recovered/assets/033.png recovered/assets/034.png recovered/export_presets.cfg
+          git commit -m 'Case Archive Pass 05 tested native source and web release'
+          git push origin HEAD:case-archive-pass05
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: case-archive-pass05-qa
+          path: |
+            /tmp/qa.log
+            /tmp/import.log
+            /tmp/export.log
+            archive05.zip
