@@ -7,9 +7,9 @@ records=json.loads((root/"cards.json").read_text())
 items=[
 ("029","Al Capone","1931","Chicago, IL","Tax evasion conviction","Capone was convicted of federal income tax evasion in 1931.","https://www.fbi.gov/history/cases-and-criminals/al-capone","Al Capone in 1929.jpg",False),
 ("030","John Dillinger","1934","Midwestern US","Federal investigation","Dillinger became the subject of a federal investigation during the 1930s bank robbery cases.","https://www.fbi.gov/history/cases-and-criminals/john-dillinger","John Dillinger mug shot.jpg",False),
-("031","Alvin Karpis","1936","New Orleans, LA","Federal arrest","Karpis was arrested in 1936 and later served time in Alcatraz.","https://www.fbi.gov/history/cases-and-criminals/barker-karpis-gang","Alvin Karpis.jpg",False),
-("032","George Kelly","1933","United States","Kidnapping case","Kelly was implicated in the 1933 kidnapping of an oil executive and arrested that year.","https://www.fbi.gov/investigate/transnational-organized-crime/major-cases","George “Machine Gun” Kelly.jpg",False),
-("033","Charles Ponzi","1920","Boston, MA","Mail fraud conviction","Ponzi pleaded guilty to federal mail fraud in 1920 and was sentenced to five years in prison.","https://postalmuseum.si.edu/exhibition/behind-the-badge-case-histories-scams-and-schemes/ponzi-scheme","Charles Ponzi mug shot.jpg",False),
+("031","Alvin Karpis","1958","Alcatraz, CA","Prison record","This 1958 photograph documents Karpis during his imprisonment at Alcatraz.","https://www.fbi.gov/history/cases-and-criminals/barker-karpis-gang","Alvin Karpis Alcatraz 1958.jpg",True),
+("032","George Kelly","1933","United States","Kidnapping case","Kelly was implicated in the 1933 kidnapping of an oil executive and arrested that year.","https://www.fbi.gov/history/cases-and-criminals/machine-gun-kelly","George “Machine Gun” Kelly.jpg",False),
+("033","Charles Ponzi","1920","Boston, MA","Mail fraud conviction","Ponzi pleaded guilty to federal mail fraud in 1920 and was sentenced to five years in prison.","https://postalmuseum.si.edu/exhibition/behind-the-badge-case-histories-scams-and-schemes/ponzi-scheme","Charles Ponzi.jpg",True),
 ("034","Parker & Barrow","1934","United States","Identification record","Federal investigators issued this identification order concerning Bonnie Parker and Clyde Barrow in May 1934.","https://www.fbi.gov/investigate/transnational-organized-crime/major-cases","Bonnie and Clyde DOJ ID Order No. 1227.jpg",True),
 ]
 font="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
@@ -25,7 +25,7 @@ def download(filename):
     normalized=filename.replace(" ","_")
     digest=hashlib.md5(normalized.encode()).hexdigest()
     quoted=urllib.parse.quote(normalized)
-    url="https://upload.wikimedia.org/wikipedia/commons/thumb/"+digest[0]+"/"+digest[:2]+"/"+quoted+"/960px-"+quoted
+    url="https://upload.wikimedia.org/wikipedia/commons/"+digest[0]+"/"+digest[:2]+"/"+quoted if filename in {"Alvin Karpis Alcatraz 1958.jpg","Charles Ponzi.jpg","Bonnie and Clyde DOJ ID Order No. 1227.jpg"} else "https://upload.wikimedia.org/wikipedia/commons/thumb/"+digest[0]+"/"+digest[:2]+"/"+quoted+"/960px-"+quoted
     error=None
     for attempt in range(2):
         try:
@@ -52,7 +52,7 @@ for id,name,year,loc,tag,desc,source,filename,document in items:
         print(f"SKIP {id}: {e}",flush=True)
         continue
     print(id,filename,photo.size,flush=True)
-    time.sleep(1)
+    time.sleep(2)
     photo=ImageOps.grayscale(photo)
     photo=ImageOps.autocontrast(photo,cutoff=1).convert("RGB")
     card=frame.copy()
@@ -76,5 +76,5 @@ for id,name,year,loc,tag,desc,source,filename,document in items:
     if id not in existing:
         records.append(dict(id=id,case=name,year=year,loc=loc,name=tag,rarity=0,description=desc,url=source,kind="Evidence record" if document else "Person record",photo_source="https://commons.wikimedia.org/wiki/File:"+urllib.parse.quote(filename.replace(" ","_")),photo_license="Public domain in the United States"))
 (root/"cards.json").write_text(json.dumps(records,ensure_ascii=False,indent=2)+"\n")
-assert len(records)>=28 and len({r["id"] for r in records})==len(records)
+assert len(records)>=30 and len({r["id"] for r in records})==len(records)
 print(f"Verified collection size: {len(records)}",flush=True)
