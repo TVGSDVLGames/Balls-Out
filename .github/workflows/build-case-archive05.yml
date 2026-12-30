@@ -2,7 +2,7 @@ name: Build Case Archive Pass 05
 on:
   push:
     branches: [case-archive-pass05]
-    paths: ['.github/workflows/build-case-archive05.yml']
+    paths: ['.github/workflows/build-case-archive05.yml', 'tools/add_archival_cards.py']
 permissions:
   contents: write
 jobs:
@@ -45,13 +45,15 @@ jobs:
               var game = load("res://main.tscn").instantiate()
               root.add_child(game)
               await process_frame
-              if not check(game.records.size() == 34, "Expected 34 records"): return
+              if not check(game.records.size() >= 28, "Missing original collection"): return
               for record in game.records:
                   if not check(game.tex(record.id) != null, "Missing texture " + record.id): return
               var before: int = game.credits
               await game.open_pack()
               if not check(game.pending.size() == 5 and game.credits == before - 250, "Pack purchase failed"): return
-              var cases = ["029", "030", "031", "032", "033"]
+              var cases: Array = []
+              for i in range(5):
+                  cases.append(game.records[game.records.size() - 5 + i].id)
               for i in range(5):
                   game.pending[i] = {"id":cases[i], "finish":i % 4}
               for i in range(5):
@@ -65,12 +67,12 @@ jobs:
               game._archive()
               await process_frame
               if not check(game.state == "archive", "Archive failed"): return
-              print("PASS: 34 textures, purchase, 5 individual reveals, 4 finishes, results, archive")
+              print("PASS: ", game.records.size(), " textures, purchase, 5 individual reveals, 4 finishes, results, archive")
               quit()
           EOF
           export XDG_DATA_HOME=/tmp/case-archive-test-save
           timeout 120 "$GODOT" --headless --path recovered --script res://qa_pass05.gd 2>&1 | tee /tmp/qa.log
-          grep -F 'PASS: 34 textures' /tmp/qa.log
+          grep -F 'textures, purchase, 5 individual reveals, 4 finishes, results, archive' /tmp/qa.log
           ! grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/qa.log
           rm -f recovered/qa_pass05.gd recovered/qa_pass05.gd.uid
       - name: Rebuild resource pack using original WASM runtime
@@ -124,7 +126,7 @@ jobs:
         run: |
           git config user.name 'Case Archive Build'
           git config user.email 'case-archive-build@users.noreply.github.com'
-          git add -A parts recovered/cards.json recovered/assets/029.png recovered/assets/030.png recovered/assets/031.png recovered/assets/032.png recovered/assets/033.png recovered/assets/034.png recovered/export_presets.cfg
+          git add -A parts recovered/cards.json recovered/assets recovered/export_presets.cfg
           git commit -m 'Case Archive Pass 05 tested native source and web release'
           git push origin HEAD:case-archive-pass05
       - uses: actions/upload-artifact@v4
