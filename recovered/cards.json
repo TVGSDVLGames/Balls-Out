@@ -332,5 +332,44 @@
     "kind": "Person record",
     "photo_source": "https://commons.wikimedia.org/wiki/File:John_Dillinger_mug_shot.jpg",
     "photo_license": "Public domain in the United States"
+  },
+  {
+    "id": "031",
+    "case": "Alvin Karpis",
+    "year": "1958",
+    "loc": "Alcatraz, CA",
+    "name": "Prison record",
+    "rarity": 0,
+    "description": "This 1958 photograph documents Karpis during his imprisonment at Alcatraz.",
+    "url": "https://www.fbi.gov/history/cases-and-criminals/barker-karpis-gang",
+    "kind": "Evidence record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:Alvin_Karpis_Alcatraz_1958.jpg",
+    "photo_license": "Public domain in the United States"
+  },
+  {
+    "id": "032",
+    "case": "George Kelly",
+    "year": "1933",
+    "loc": "United States",
+    "name": "Kidnapping case",
+    "rarity": 0,
+    "description": "Kelly was implicated in the 1933 kidnapping of an oil executive and arrested that year.",
+    "url": "https://www.fbi.gov/history/cases-and-criminals/machine-gun-kelly",
+    "kind": "Person record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:George_%E2%80%9CMachine_Gun%E2%80%9D_Kelly.jpg",
+    "photo_license": "Public domain in the United States"
+  },
+  {
+    "id": "033",
+    "case": "Charles Ponzi",
+    "year": "1920",
+    "loc": "Boston, MA",
+    "name": "Mail fraud conviction",
+    "rarity": 0,
+    "description": "Ponzi pleaded guilty to federal mail fraud in 1920 and was sentenced to five years in prison.",
+    "url": "https://postalmuseum.si.edu/exhibition/behind-the-badge-case-histories-scams-and-schemes/ponzi-scheme",
+    "kind": "Evidence record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:Charles_Ponzi.jpg",
+    "photo_license": "Public domain in the United States"
   }
 ]
