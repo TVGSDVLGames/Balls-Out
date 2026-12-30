@@ -371,5 +371,57 @@
     "kind": "Evidence record",
     "photo_source": "https://commons.wikimedia.org/wiki/File:Charles_Ponzi.jpg",
     "photo_license": "Public domain in the United States"
+  },
+  {
+    "id": "034",
+    "case": "Parker & Barrow",
+    "year": "1934",
+    "loc": "United States",
+    "name": "Identification record",
+    "rarity": 0,
+    "description": "Federal investigators issued this identification order concerning Bonnie Parker and Clyde Barrow in May 1934.",
+    "url": "https://www.fbi.gov/history/cases-and-criminals/bonnie-and-clyde/bonnie-and-clyde",
+    "kind": "Evidence record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:Bonnie_and_Clyde_DOJ_ID_Order_No._1227.jpg",
+    "photo_license": "Public domain in the United States"
+  },
+  {
+    "id": "035",
+    "case": "John Gotti",
+    "year": "1992",
+    "loc": "New York",
+    "name": "Racketeering conviction",
+    "rarity": 0,
+    "description": "Gotti was convicted of murder and racketeering in April 1992 after a joint federal and local investigation.",
+    "url": "https://www.fbi.gov/history/cases-and-criminals/john-gotti",
+    "kind": "Person record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:JohnGottiFBIFullMugshot.jpg",
+    "photo_license": "Public domain in the United States"
+  },
+  {
+    "id": "036",
+    "case": "Willie Sutton",
+    "year": "1952",
+    "loc": "New York",
+    "name": "Arrest record",
+    "rarity": 0,
+    "description": "Sutton, an early addition to the FBI's wanted list, was arrested in New York in 1952.",
+    "url": "https://www.fbi.gov/history/cases-and-criminals/willie-sutton",
+    "kind": "Person record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:Willie_Sutton.jpg",
+    "photo_license": "Public domain in the United States"
+  },
+  {
+    "id": "037",
+    "case": "Clyde Barrow",
+    "year": "1933",
+    "loc": "United States",
+    "name": "Federal identification order",
+    "rarity": 0,
+    "description": "The Division of Investigation issued identification order 1211 in October 1933.",
+    "url": "https://www.fbi.gov/history/cases-and-criminals/bonnie-and-clyde/bonnie-and-clyde",
+    "kind": "Evidence record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:Clyde_Barrow_DOJ_ID_Order_No._1211.jpg",
+    "photo_license": "Public domain in the United States"
   }
 ]
