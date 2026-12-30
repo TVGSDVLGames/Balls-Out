@@ -193,6 +193,58 @@ func claim() -> void :
 	save_game()
 	render()
 
+func light_sweep(target: Control, tint: Color, duration: float, strength: float = 0.45) -> void:
+	var overlay := ColorRect.new()
+	target.add_child(overlay)
+	overlay.size = target.size
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var shader := Shader.new()
+	shader.code = """shader_type canvas_item;
+render_mode blend_add;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float progress = -0.5;
+uniform float strength = 0.4;
+void fragment() {
+	float distance_to_band = abs(UV.x + (UV.y - 0.5) * 0.40 - progress);
+	float band = exp(-distance_to_band * distance_to_band * 120.0);
+	float edge = smoothstep(0.0, 0.06, UV.x) * smoothstep(0.0, 0.06, 1.0 - UV.x) * smoothstep(0.0, 0.06, UV.y) * smoothstep(0.0, 0.06, 1.0 - UV.y);
+	COLOR = vec4(tint.rgb * band * edge, strength * band * edge);
+}"""
+	var material_fx := ShaderMaterial.new()
+	material_fx.shader = shader
+	material_fx.set_shader_parameter("tint", tint)
+	material_fx.set_shader_parameter("strength", strength)
+	overlay.material = material_fx
+	var sweep := overlay.create_tween()
+	sweep.tween_method(func(v: float): material_fx.set_shader_parameter("progress", v), -0.35, 1.35, duration)
+	sweep.tween_callback(overlay.queue_free)
+
+func ambient_bloom(tint: Color, strength: float, seconds: float) -> void:
+	var light := ColorRect.new()
+	ui.add_child(light)
+	ui.move_child(light, mini(2, ui.get_child_count() - 1))
+	light.size = Vector2(W, H)
+	light.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var shader := Shader.new()
+	shader.code = """shader_type canvas_item;
+render_mode blend_add;
+uniform vec4 tint : source_color;
+uniform float energy = 0.0;
+void fragment() {
+	vec2 p = (UV - vec2(0.5, 0.49)) * vec2(1.35, 1.0);
+	float halo = exp(-dot(p,p) * 11.0);
+	float ray = exp(-abs(p.x) * 10.0) * exp(-abs(p.y) * 1.9);
+	COLOR = vec4(tint.rgb * (halo + ray * 0.24), energy);
+}"""
+	var m := ShaderMaterial.new()
+	m.shader = shader
+	m.set_shader_parameter("tint", tint)
+	light.material = m
+	var fade := light.create_tween()
+	fade.tween_method(func(v: float): m.set_shader_parameter("energy", v), 0.0, strength, seconds * 0.28).set_trans(Tween.TRANS_SINE)
+	fade.tween_method(func(v: float): m.set_shader_parameter("energy", v), strength, 0.0, seconds * 0.72).set_trans(Tween.TRANS_SINE)
+	fade.tween_callback(light.queue_free)
+
 func open_pack() -> void :
 	if busy or state != "shop" or credits < COST or records.is_empty(): return
 	busy = true
@@ -221,12 +273,21 @@ func open_pack() -> void :
 	t.tween_property(stage, "modulate", Color(0.56, 0.64, 0.78), 0.55)
 	t.tween_property(hero, "scale", Vector2(1.12, 1.12), 0.55).set_trans(Tween.TRANS_SINE)
 	await t.finished
+	focus.text = "VERIFYING SECURITY MARKS"
+	light_sweep(hero, Color("e8c082"), 0.75, 0.55)
+	ambient_bloom(Color("c9a875"), 0.20, 0.85)
+	await get_tree().create_timer(0.75).timeout
 	focus.text = "SEAL UNDER TENSION"
 	play_sound(2)
 	var tension: = create_tween()
-	for angle in [-0.028, 0.035, -0.048, 0.04, 0.0]:
-		tension.tween_property(hero, "rotation", angle, 0.105)
+	for angle in [-0.018, 0.022, -0.035, 0.045, -0.055, 0.0]:
+		tension.tween_property(hero, "rotation", angle, 0.115).set_trans(Tween.TRANS_SINE)
 	await tension.finished
+	focus.text = "SEAL VERIFIED"
+	var charge := create_tween()
+	charge.tween_property(hero, "scale", Vector2(1.19, 1.19), 0.36).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	await charge.finished
+	ambient_bloom(Color("f8dba5"), 0.62, 0.75)
 	hero.hide()
 	var body: = pic(ui, "pack_body", Rect2(real_pos.x, real_pos.y + real_h * 0.13, real_w, real_h * 0.87))
 	var seal: = pic(ui, "pack_seal", Rect2(real_pos.x, real_pos.y, real_w, real_h * 0.13))
@@ -243,6 +304,8 @@ func open_pack() -> void :
 	tear.tween_property(body, "modulate:a", 0.0, 0.62)
 	tear.tween_property(stage, "modulate", Color(1.3, 1.12, 0.95), 0.2)
 	await tear.finished
+	focus.text = "FIVE RECORDS RECOVERED"
+	await get_tree().create_timer(0.38).timeout
 	state = "reveal"
 	busy = false
 	_resize()
@@ -310,6 +373,9 @@ func reveal_one() -> void :
 	t.tween_property(stage, "modulate", Color(0.48, 0.51, 0.6), 0.36)
 	play_sound(1)
 	await t.finished
+	light_sweep(hero, COLORS[f], 0.65, 0.38)
+	ambient_bloom(COLORS[f], 0.18 if f == 0 else 0.35, 0.80)
+	await get_tree().create_timer(0.45).timeout
 	if f > 0:
 		var stage_names: = ["vault", "stage_blue", "stage_gold", "stage_crimson"]
 		stage_fx = pic(ui, stage_names[f], Rect2(0, 0, W, H), true)
@@ -317,7 +383,7 @@ func reveal_one() -> void :
 		stage_fx.modulate.a = 0.0
 		var stage_fade: = create_tween()
 		stage_fade.tween_property(stage_fx, "modulate:a", 1.0, 0.65)
-		cue.text = "SPECIAL FINISH DETECTED"
+		cue.text = ["ARCHIVAL RECORD", "BLUE SPECTRUM DETECTED", "GOLD SPECTRUM DETECTED", "CRIMSON SPECTRUM DETECTED"][f]
 		cue.modulate = COLORS[f]
 		play_sound(2)
 		var hold: = create_tween().set_parallel(true)
@@ -328,18 +394,26 @@ func reveal_one() -> void :
 		pulse.tween_property(hero, "scale", Vector2(1.16, 1.16), 0.48).set_trans(Tween.TRANS_SINE)
 		pulse.tween_property(stage_fx, "modulate", Color(1.18, 1.18, 1.18, 1), 0.48)
 		await pulse.finished
-		await get_tree().create_timer(0.3 + f * 0.27).timeout
+		light_sweep(hero, COLORS[f], 0.8, 0.70)
+		ambient_bloom(COLORS[f], 0.24 + f * 0.10, 1.10)
+		var anticipation := create_tween()
+		anticipation.tween_property(hero, "rotation", -0.045, 0.34).set_trans(Tween.TRANS_SINE)
+		anticipation.tween_property(hero, "rotation", 0.025, 0.32).set_trans(Tween.TRANS_SINE)
+		await anticipation.finished
+		await get_tree().create_timer(0.18 + f * 0.22).timeout
 	var flip: = create_tween().set_parallel(true)
 	flip.tween_property(hero, "scale:x", 0.025, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	flip.tween_property(hero, "rotation", 0.0, 0.28)
 	await flip.finished
 	hero.texture = tex(d.id)
+	ambient_bloom(COLORS[f], 0.30 + f * 0.15, 0.9)
 	if f > 0 and is_instance_valid(stage_fx):
 		var light_pulse: = create_tween()
 		light_pulse.tween_property(stage_fx, "modulate", Color(1.65, 1.65, 1.65, 1), 0.12)
 		light_pulse.tween_property(stage_fx, "modulate", Color.WHITE, 0.7).set_trans(Tween.TRANS_SINE)
 	if f > 0: pic(hero, "finish%d" % f, Rect2(Vector2.ZERO, hero.size))
-	cue.text = FINISHES[f]
+	var is_new := not owned.has(d.id)
+	cue.text = FINISHES[f] + ("  /  NEW RECORD" if is_new else "  /  ARCHIVED COPY")
 	cue.modulate = COLORS[f]
 	grant_one()
 	shown_face = true
@@ -348,6 +422,7 @@ func reveal_one() -> void :
 	t2.tween_property(hero, "scale:x", 1.12 if f > 0 else 1.0, 0.42).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	t2.tween_property(stage, "modulate", COLORS[f].lightened(0.35), 0.24)
 	await t2.finished
+	light_sweep(hero, COLORS[f], 0.9, 0.35 + f * 0.13)
 	var settle: = create_tween().set_parallel(true)
 	settle.tween_property(hero, "scale", Vector2.ONE, 0.42).set_trans(Tween.TRANS_SINE)
 	settle.tween_property(stage, "modulate", Color.WHITE, 0.65)
@@ -386,6 +461,14 @@ func draw_results(top: float) -> void :
 		var face: = pic(ui, d.id, Rect2(x, y, cw, ch))
 		if int(d.finish) > 0: pic(face, "finish%d" % int(d.finish), Rect2(Vector2.ZERO, face.size))
 		button(ui, FINISHES[int(d.finish)], Rect2(x, y + ch, cw, 32), _show_detail.bind(d.id))
+		face.modulate.a = 0.0
+		face.pivot_offset = face.size / 2
+		face.scale = Vector2(0.92, 0.92)
+		var arrival := face.create_tween()
+		arrival.tween_interval(float(i) * 0.085)
+		arrival.set_parallel(true)
+		arrival.tween_property(face, "modulate:a", 1.0, 0.25)
+		arrival.tween_property(face, "scale", Vector2.ONE, 0.32).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	primary = button(ui, "FILE RECORDS  /  CONTINUE", Rect2(W / 2 - minf(220, W * 0.44), H - 65, minf(440, W * 0.88), 50), finish_pack, true)
 
 func finish_pack() -> void :
@@ -465,6 +548,8 @@ func _show_detail(id: String) -> void :
 	var desc: = text_at(shade, r.description, Rect2(tx, ty + 85, tw, 140), 20, Color("dce4ef"))
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	button(shade, "READ SOURCE", Rect2(tx, H - 125, minf(tw, 300), 50), func(): OS.shell_open(r.url))
+	if r.has("photo_source"):
+		button(shade, "PHOTO CREDIT", Rect2(tx + minf(tw, 300) + 8, H - 125, minf(180, maxf(100, tw - 308)), 50), func(): OS.shell_open(r.photo_source))
 	var close: = button(shade, "CLOSE", Rect2(tx, H - 62, minf(tw, 300), 48), func(): shade.queue_free(), true)
 	close.grab_focus()
 
