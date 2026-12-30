@@ -16,6 +16,12 @@ jobs:
           python -m pip install Pillow
           python tools/add_archival_cards.py
           python tools/pack_variants.py
+      - name: Preserve authenticated artwork
+        run: |
+          git config user.name 'Case Archive Build'
+          git config user.email 'case-archive-build@users.noreply.github.com'
+          git add recovered/assets recovered/cards.json
+          if ! git diff --cached --quiet; then git commit -m 'Preserve verified archive cards and themed pack artwork'; git push origin HEAD:case-archive-pass08; fi
       - name: Fetch exact Godot engine
         run: |
           mkdir -p /tmp/godot
@@ -108,7 +114,7 @@ jobs:
               if not check(game.set_reward_available() == 0, "Duplicate set reward"): return
               game.save_game()
               game.load_save()
-              if not check(game.claimed_sets.has(1), "Set reward persistence failed"): return
+              if not check(game.claimed_sets.has(1) and game.set_reward_available() == 0, "Set reward persistence failed"): return
               if not check(game.claimed_milestones == milestone and game.exchange_total == expected, "Save persistence failed"): return
               print("PASS: ", game.records.size(), " textures, purchase, 5 individual reveals, 4 finishes, results, archive, exchange, milestones, filters, persistence, themes, selection, search, set rewards, artwork")
               game.queue_free()
