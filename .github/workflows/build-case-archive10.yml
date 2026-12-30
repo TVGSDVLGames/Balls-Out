@@ -27,7 +27,7 @@ jobs:
           GODOT=/tmp/godot/Godot_v4.7.2-stable_linux.x86_64
           rm -rf recovered/.godot
           "$GODOT" --headless --path recovered --editor --import 2>&1 | tee /tmp/import.log
-          ! grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/import.log
+          if grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/import.log; then exit 1; fi
           cat > recovered/qa_pass10.gd <<'EOF'
           extends SceneTree
           func _initialize() -> void:
@@ -137,7 +137,7 @@ jobs:
           export XDG_DATA_HOME=/tmp/case-archive-test-save
           timeout 120 "$GODOT" --headless --path recovered --script res://qa_pass10.gd 2>&1 | tee /tmp/qa.log
           grep -F 'textures, purchase, 5 individual reveals, 4 finishes, results, archive' /tmp/qa.log
-          ! grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/qa.log
+          if grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/qa.log; then exit 1; fi
           rm -f recovered/qa_pass10.gd recovered/qa_pass10.gd.uid
       - name: Rebuild resource pack using original WASM runtime
         shell: bash
