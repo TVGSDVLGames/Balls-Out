@@ -33,6 +33,14 @@ var stage_fx: TextureRect
 var rng: = RandomNumberGenerator.new()
 var cache: Dictionary = {}
 var preview_motion: Tween
+var pack_hover: Tween
+var selected_index: int = -1
+var pack_theme: int = 0
+var pending_theme: int = 0
+var audio_layers: Array[AudioStreamPlayer] = []
+var audio_cursor: int = 0
+const THEME_NAMES = ["ALL ARCHIVES", "CASE FILES", "PERSON RECORDS"]
+const THEME_COLORS = [Color("e8c082"), Color("8bbfff"), Color("d8b2e9")]
 var archive_filter: int = 0
 var claimed_milestones: int = 0
 var exchange_total: int = 0
@@ -49,6 +57,10 @@ func _ready() -> void :
 	load_save()
 	snd = AudioStreamPlayer.new()
 	add_child(snd)
+	for i in range(3):
+		var layer := AudioStreamPlayer.new()
+		add_child(layer)
+		audio_layers.append(layer)
 	get_viewport().size_changed.connect(_resize)
 	if not pending.is_empty():
 		state = "results" if revealed == pending.size() else "reveal"
@@ -79,11 +91,14 @@ func load_save() -> void :
 	audio_enabled = bool(d.get("audio", true))
 	claimed_milestones = maxi(0, int(d.get("claimed_milestones", 0)))
 	exchange_total = maxi(0, int(d.get("exchange_total", 0)))
+	pack_theme = clampi(int(d.get("pack_theme", 0)), 0, THEME_NAMES.size() - 1)
+	pending_theme = clampi(int(d.get("pending_theme", 0)), 0, THEME_NAMES.size() - 1)
+	selected_index = -1
 
 func save_game() -> void :
 	var f: = FileAccess.open(SAVE, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled, "claimed_milestones": claimed_milestones, "exchange_total": exchange_total}))
+		f.store_string(JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled, "claimed_milestones": claimed_milestones, "exchange_total": exchange_total, "pack_theme": pack_theme, "pending_theme": pending_theme}))
 
 func tex(n: String) -> Texture2D:
 	if not cache.has(n): cache[n] = load(ASSET + n + ".png")
@@ -157,6 +172,8 @@ func finish_roll() -> int:
 
 func render() -> void :
 	stop_preview()
+	if pack_hover != null and pack_hover.is_valid(): pack_hover.kill()
+	pack_hover = null
 	shown_face = false
 	primary = null
 	if is_instance_valid(ui):
@@ -183,17 +200,36 @@ func render() -> void :
 		"archive": draw_archive(head + 58)
 	if is_instance_valid(primary): primary.grab_focus()
 
+func pack_pool(theme: int) -> Array:
+	var pool: Array = []
+	for record in records:
+		var kind := str(record.get("kind", "Evidence record"))
+		if theme == 0 or (theme == 1 and kind != "Person record") or (theme == 2 and kind == "Person record"):
+			pool.append(record)
+	return pool
+
+func change_theme(delta: int) -> void:
+	if busy or state != "shop": return
+	pack_theme = posmod(pack_theme + delta, THEME_NAMES.size())
+	save_game()
+	render()
+
 func draw_shop(top: float) -> void :
-	text_at(ui, "EVIDENCE SERIES  /  01", Rect2(0, top, W, 38), 24, Color("d5dce8"), true)
-	var ph: = maxf(120.0, H - top - 168)
-	hero = pic(ui, "pack", Rect2(W / 2 - ph * 0.4, top + 38, ph * 0.8, ph - 42))
+	text_at(ui, THEME_NAMES[pack_theme], Rect2(70, top, W - 140, 40), 24, THEME_COLORS[pack_theme], true)
+	button(ui, "‹", Rect2(18, top, 50, 44), change_theme.bind(-1))
+	button(ui, "›", Rect2(W - 68, top, 50, 44), change_theme.bind(1))
+	text_at(ui, "%d RECORDS IN SERIES" % pack_pool(pack_theme).size(), Rect2(0, top + 42, W, 28), 15, Color("d5dce8"), true)
+	var ph: = maxf(120.0, H - top - 201)
+	hero = pic(ui, "pack", Rect2(W / 2 - ph * 0.4, top + 71, ph * 0.8, ph - 42))
+	if pack_theme > 0: hero.modulate = THEME_COLORS[pack_theme].lightened(0.55)
 	hero.pivot_offset = hero.size / 2
-	var hover: = hero.create_tween().set_loops()
-	hover.tween_property(hero, "position:y", hero.position.y - 7.0, 1.8).set_trans(Tween.TRANS_SINE)
-	hover.tween_property(hero, "position:y", hero.position.y, 1.8).set_trans(Tween.TRANS_SINE)
+	pack_hover = hero.create_tween().set_loops()
+	var base_y := hero.position.y
+	pack_hover.tween_property(hero, "position:y", base_y - 7.0, 1.8).set_trans(Tween.TRANS_SINE)
+	pack_hover.tween_property(hero, "position:y", base_y, 1.8).set_trans(Tween.TRANS_SINE)
 	var y: = H - 106
 	primary = button(ui, "OPEN PACK   /   250 CR", Rect2(W / 2 - minf(220, W * 0.43), y, minf(440, W * 0.86), 54), open_pack, true)
-	primary.disabled = credits < COST or records.is_empty()
+	primary.disabled = credits < COST or pack_pool(pack_theme).is_empty()
 	text_at(ui, "5 records  •  Cosmetic foil odds: 62.5% / 25% / 10% / 2.5%", Rect2(0, H - 46, W, 28), 14, Color("c9d0db"), true)
 	if credits < COST:
 		button(ui, "CLAIM 1000 DEMO CREDITS", Rect2(W / 2 - 165, y - 47, 330, 40), claim)
@@ -258,13 +294,21 @@ void fragment() {
 
 func open_pack() -> void :
 	if busy or state != "shop" or credits < COST or records.is_empty(): return
+	var pool := pack_pool(pack_theme)
+	if pool.is_empty(): return
 	busy = true
+	if pack_hover != null and pack_hover.is_valid(): pack_hover.kill()
 	credits -= COST
 	packs += 1
 	pending.clear()
 	revealed = 0
+	selected_index = -1
+	pending_theme = pack_theme
+	var available := pool.duplicate()
 	for i in range(5):
-		var rec: Dictionary = records[rng.randi_range(0, records.size() - 1)]
+		if available.is_empty(): available = pool.duplicate()
+		var index := rng.randi_range(0, available.size() - 1)
+		var rec: Dictionary = available.pop_at(index)
 		var f: int = finish_roll()
 		pending.append({"id": rec.id, "finish": f})
 	save_game()
@@ -298,7 +342,8 @@ func open_pack() -> void :
 	var charge := create_tween()
 	charge.tween_property(hero, "scale", Vector2(1.19, 1.19), 0.36).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	await charge.finished
-	ambient_bloom(Color("f8dba5"), 0.62, 0.75)
+	ambient_bloom(THEME_COLORS[pending_theme], 0.62, 0.75)
+	layer_sound(0, -7.0, 0.72)
 	hero.hide()
 	var body: = pic(ui, "pack_body", Rect2(real_pos.x, real_pos.y + real_h * 0.13, real_w, real_h * 0.87))
 	var seal: = pic(ui, "pack_seal", Rect2(real_pos.x, real_pos.y, real_w, real_h * 0.13))
@@ -367,12 +412,16 @@ func dossier_walkout(record: Dictionary, finish: int, top: float) -> void:
 	card.pivot_offset = card.size / 2
 	card.scale = Vector2(0.80, 0.80)
 	card.modulate.a = 0.0
+	backdrop.pivot_offset = backdrop.size / 2.0
+	backdrop.scale = Vector2(1.18, 1.18)
 	var heading := text_at(panel, "CLASSIFIED ARCHIVE  /  " + FINISHES[finish], Rect2(0, 13, W, 45), 23, COLORS[finish], true)
 	var hint := text_at(panel, "", Rect2(0, H - 108, W, 44), 31, Color.WHITE, true)
 	var detail_label := text_at(panel, "", Rect2(0, H - 58, W, 38), 20, COLORS[finish], true)
 	var enter := panel.create_tween().set_parallel(true)
 	enter.tween_property(card, "scale", Vector2.ONE, 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	enter.tween_property(card, "modulate:a", 1.0, 0.45)
+	enter.tween_property(backdrop, "scale", Vector2(1.02, 1.02), 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	layer_sound(2, -10.0, 0.63 if finish == 3 else 0.82)
 	await enter.finished
 	light_sweep(card, COLORS[finish], 0.72, 0.75)
 	hint.text = str(record.get("year", "")).to_upper()
@@ -383,19 +432,34 @@ func dossier_walkout(record: Dictionary, finish: int, top: float) -> void:
 	await get_tree().create_timer(0.50 if finish == 2 else 0.78).timeout
 	hint.text = str(record.get("case", "")).to_upper()
 	hint.add_theme_font_size_override("font_size", 28 if portrait_layout else 36)
+	var turn := panel.create_tween()
+	turn.tween_property(card, "scale:x", 0.02, 0.20).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	await turn.finished
 	card.texture = tex(str(record.id))
 	pic(card, "finish%d" % finish, Rect2(Vector2.ZERO, card.size))
-	light_sweep(card, COLORS[finish], 0.85, 0.8)
+	var impact := panel.create_tween().set_parallel(true)
+	impact.tween_property(card, "scale:x", 1.0, 0.34).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	impact.tween_property(backdrop, "modulate", Color(0.85, 0.85, 0.88), 0.32)
+	layer_sound(0, -8.0, 0.70)
 	play_sound(finish + 1)
+	await impact.finished
+	light_sweep(card, COLORS[finish], 0.85, 0.8)
 	await get_tree().create_timer(0.85).timeout
 	var leave := panel.create_tween()
 	leave.tween_property(panel, "modulate:a", 0.0, 0.28)
 	await leave.finished
 	panel.queue_free()
 
+func choose_card(index: int) -> void:
+	if busy or shown_face or state != "reveal" or index < revealed or index >= pending.size(): return
+	selected_index = index
+	play_sound(1)
+	render()
+
 func draw_reveal(top: float) -> void :
-	text_at(ui, "RECORD %d OF %d" % [mini(revealed + 1, pending.size()), pending.size()], Rect2(0, top, W, 40), 24, Color("e8c082"), true)
-	var i: = mini(revealed, pending.size() - 1)
+	text_at(ui, "%s  /  %d OF %d" % [THEME_NAMES[pending_theme], revealed, pending.size()], Rect2(0, top, W, 40), 21, Color("e8c082"), true)
+	if selected_index < revealed or selected_index >= pending.size(): selected_index = revealed
+	var i := mini(selected_index, pending.size() - 1)
 	if i < 0: return
 	var ch: = maxf(90, H - top - 215)
 	var cw: = ch * 0.74
@@ -406,8 +470,8 @@ func draw_reveal(top: float) -> void :
 		if j == i: continue
 		var side: float = -1.0 if j < i else 1.0
 		var order: int = absi(j - i) - 1
-		var x: float = W / 2 - cw / 2 - rail_w - 18 - order * (rail_w * 0.48) if side < 0 else W / 2 + cw / 2 + 18 + order * (rail_w * 0.48)
-		var y: float = top + 75 + order * 17
+		var x: float = W / 2 - cw / 2 - rail_w - 22 - (order % 2) * (rail_w + 10) if side < 0 else W / 2 + cw / 2 + 22 + (order % 2) * (rail_w + 10)
+		var y: float = top + 60 + floori(float(order) / 2.0) * (rail_h + 18)
 		if portrait_layout:
 			rail_w = minf(W * 0.14, 65)
 			rail_h = rail_w / 0.74
@@ -418,7 +482,14 @@ func draw_reveal(top: float) -> void :
 		if j < revealed and int(item.finish) > 0: pic(sc, "finish%d" % int(item.finish), Rect2(Vector2.ZERO, sc.size))
 		sc.modulate = Color(0.8, 0.8, 0.84) if j < revealed else Color(0.55, 0.55, 0.6)
 		sc.pivot_offset = sc.size / 2
-		if j >= revealed: preview_finish(sc, int(item.finish), false)
+		if j >= revealed:
+			preview_finish(sc, int(item.finish), false)
+			var pick := button(sc, "SELECT %d" % (j + 1), Rect2(0, rail_h - 25, rail_w, 26), choose_card.bind(j))
+			pick.add_theme_font_size_override("font_size", 12)
+			sc.mouse_filter = Control.MOUSE_FILTER_STOP
+			sc.gui_input.connect(func(event: InputEvent):
+				if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+					choose_card(j))
 		var deal: = sc.create_tween()
 		deal.tween_interval(float(j) * 0.065)
 		deal.tween_property(sc, "position:y", y, 0.32).from(y + 25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
@@ -429,11 +500,15 @@ func draw_reveal(top: float) -> void :
 	hero = pic(ui, "back", Rect2(W / 2 - cw / 2, top + 43 + (rail_h + 12 if portrait_layout else 0.0), cw, ch))
 	hero.pivot_offset = hero.size / 2
 	preview_finish(hero, int(pending[i].finish), true)
-	primary = button(ui, "REVEAL RECORD", Rect2(W / 2 - minf(175, W * 0.34), H - 113, minf(350, W * 0.68), 54), reveal_one, true)
+	primary = button(ui, "REVEAL RECORD %d" % (i + 1), Rect2(W / 2 - minf(175, W * 0.34), H - 113, minf(350, W * 0.68), 54), reveal_one, true)
 	button(ui, "REVEAL ALL", Rect2(W / 2 - minf(100, W * 0.25), H - 49, minf(200, W * 0.5), 38), reveal_all)
 
-func grant_one() -> void :
+func grant_one(index: int = -1) -> void :
 	if revealed >= pending.size(): return
+	if index >= revealed and index < pending.size() and index != revealed:
+		var previous = pending[revealed]
+		pending[revealed] = pending[index]
+		pending[index] = previous
 	var d: Dictionary = pending[revealed]
 	var id: String = d.id
 	var entry: Dictionary = owned.get(id, {"count": 0, "finishes": []})
@@ -441,6 +516,7 @@ func grant_one() -> void :
 	if not entry.finishes.has(int(d.finish)): entry.finishes.append(int(d.finish))
 	owned[id] = entry
 	revealed += 1
+	selected_index = -1
 	if is_instance_valid(money):
 		money.text = "%d  CR   |   %d / %d" % [credits, owned.size(), records.size()]
 	save_game()
@@ -449,7 +525,8 @@ func reveal_one() -> void :
 	if busy or state != "reveal" or revealed >= pending.size(): return
 	busy = true
 	primary.disabled = true
-	var d: Dictionary = pending[revealed]
+	var target_index := selected_index if selected_index >= revealed and selected_index < pending.size() else revealed
+	var d: Dictionary = pending[target_index]
 	var f: = int(d.finish)
 	stop_preview()
 	hero.rotation = 0.0
@@ -507,9 +584,10 @@ func reveal_one() -> void :
 	var is_new := not owned.has(d.id)
 	cue.text = FINISHES[f] + ("  /  NEW RECORD" if is_new else "  /  ARCHIVED COPY")
 	cue.modulate = COLORS[f]
-	grant_one()
+	grant_one(target_index)
 	shown_face = true
 	play_sound(f + 1)
+	if f > 0: layer_sound(0, -10.0, 0.80 - 0.10 * f)
 	var t2: = create_tween().set_parallel(true)
 	t2.tween_property(hero, "scale:x", 1.12 if f > 0 else 1.0, 0.42).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	t2.tween_property(stage, "modulate", COLORS[f].lightened(0.35), 0.24)
@@ -566,6 +644,7 @@ func finish_pack() -> void :
 	if busy: return
 	pending.clear()
 	revealed = 0
+	selected_index = -1
 	state = "shop"
 	save_game()
 	render()
@@ -723,6 +802,17 @@ func play_sound(n: int) -> void :
 		snd.pitch_scale = [1.0, 1.02, 0.88, 0.96, 0.79][mini(n, 4)]
 		snd.play()
 
+func layer_sound(n: int, gain: float, pitch: float) -> void:
+	if not audio_enabled or audio_layers.is_empty(): return
+	var player := audio_layers[audio_cursor % audio_layers.size()]
+	audio_cursor += 1
+	var path := ASSET + "cue%d.wav" % clampi(n, 0, 4)
+	if ResourceLoader.exists(path):
+		player.stream = load(path)
+		player.volume_db = gain
+		player.pitch_scale = pitch
+		player.play()
+
 func _unhandled_input(event: InputEvent) -> void :
 	if event.is_action_pressed("ui_cancel"):
 		if not busy: _shop()
@@ -732,3 +822,8 @@ func _unhandled_input(event: InputEvent) -> void :
 			if state == "reveal": reveal_all()
 		elif event.button_index == JOY_BUTTON_Y:
 			_archive()
+		elif event.button_index == JOY_BUTTON_LEFT_SHOULDER or event.button_index == JOY_BUTTON_RIGHT_SHOULDER:
+			var delta := -1 if event.button_index == JOY_BUTTON_LEFT_SHOULDER else 1
+			if state == "shop": change_theme(delta)
+			elif state == "reveal" and revealed < pending.size():
+				choose_card(revealed + posmod(maxi(revealed, selected_index) - revealed + delta, pending.size() - revealed))
