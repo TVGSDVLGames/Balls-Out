@@ -10,7 +10,10 @@ items=[
 ("031","Alvin Karpis","1958","Alcatraz, CA","Prison record","This 1958 photograph documents Karpis during his imprisonment at Alcatraz.","https://www.fbi.gov/history/cases-and-criminals/barker-karpis-gang","Alvin Karpis Alcatraz 1958.jpg",True),
 ("032","George Kelly","1933","United States","Kidnapping case","Kelly was implicated in the 1933 kidnapping of an oil executive and arrested that year.","https://www.fbi.gov/history/cases-and-criminals/machine-gun-kelly","George “Machine Gun” Kelly.jpg",False),
 ("033","Charles Ponzi","1920","Boston, MA","Mail fraud conviction","Ponzi pleaded guilty to federal mail fraud in 1920 and was sentenced to five years in prison.","https://postalmuseum.si.edu/exhibition/behind-the-badge-case-histories-scams-and-schemes/ponzi-scheme","Charles Ponzi.jpg",True),
-("034","Parker & Barrow","1934","United States","Identification record","Federal investigators issued this identification order concerning Bonnie Parker and Clyde Barrow in May 1934.","https://www.fbi.gov/investigate/transnational-organized-crime/major-cases","Bonnie and Clyde DOJ ID Order No. 1227.jpg",True),
+("034","Parker & Barrow","1934","United States","Identification record","Federal investigators issued this identification order concerning Bonnie Parker and Clyde Barrow in May 1934.","https://www.fbi.gov/history/cases-and-criminals/bonnie-and-clyde/bonnie-and-clyde","Bonnie and Clyde DOJ ID Order No. 1227.jpg",True),
+("035","John Gotti","1992","New York","Racketeering conviction","Gotti was convicted of murder and racketeering in April 1992 after a joint federal and local investigation.","https://www.fbi.gov/history/cases-and-criminals/john-gotti","JohnGottiFBIFullMugshot.jpg",False),
+("036","Willie Sutton","1952","New York","Arrest record","Sutton, an early addition to the FBI's wanted list, was arrested in New York in 1952.","https://www.fbi.gov/history/cases-and-criminals/willie-sutton","Willie Sutton.jpg",False),
+("037","Clyde Barrow","1933","United States","Federal identification order","The Division of Investigation issued identification order 1211 in October 1933.","https://www.fbi.gov/history/cases-and-criminals/bonnie-and-clyde/bonnie-and-clyde","Clyde Barrow DOJ ID Order No. 1211.jpg",True),
 ]
 font="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 regular="/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -25,7 +28,9 @@ def download(filename):
     normalized=filename.replace(" ","_")
     digest=hashlib.md5(normalized.encode()).hexdigest()
     quoted=urllib.parse.quote(normalized)
-    url="https://upload.wikimedia.org/wikipedia/commons/"+digest[0]+"/"+digest[:2]+"/"+quoted if filename in {"Alvin Karpis Alcatraz 1958.jpg","Charles Ponzi.jpg","Bonnie and Clyde DOJ ID Order No. 1227.jpg"} else "https://upload.wikimedia.org/wikipedia/commons/thumb/"+digest[0]+"/"+digest[:2]+"/"+quoted+"/960px-"+quoted
+    url="https://upload.wikimedia.org/wikipedia/commons/"+digest[0]+"/"+digest[:2]+"/"+quoted if filename in {"Alvin Karpis Alcatraz 1958.jpg","Charles Ponzi.jpg","Bonnie and Clyde DOJ ID Order No. 1227.jpg","JohnGottiFBIFullMugshot.jpg","Willie Sutton.jpg","Clyde Barrow DOJ ID Order No. 1211.jpg"} else "https://upload.wikimedia.org/wikipedia/commons/thumb/"+digest[0]+"/"+digest[:2]+"/"+quoted+"/960px-"+quoted
+    if filename=="Bonnie and Clyde DOJ ID Order No. 1227.jpg":
+        url="https://www.fbi.gov/image-repository/history/bonnie-clyde-io.jpeg/@@images/image"
     error=None
     for attempt in range(2):
         try:
