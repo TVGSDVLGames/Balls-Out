@@ -23,9 +23,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p tools recovered
-          gh release download --repo GDRETools/gdsdecomp --pattern '*linux*x86_64*.zip' --dir tools || gh release download --repo GDRETools/gdsdecomp --pattern '*Linux*.zip' --dir tools
+          gh release download v2.7.4 --repo GDRETools/gdsdecomp --pattern 'GDRE_tools-v2.7.4-linux.zip' --dir tools
           for z in tools/*.zip; do unzip -oq "$z" -d tools; done
-          bin=$(find tools -type f \( -iname 'gdre_tools*' -o -iname 'gdre*linux*' \) ! -name '*.zip' ! -name '*.pck' | head -1)
+          bin=$(find tools -type f -not -name '*.zip' -not -name '*.pck' -exec file {} + | grep 'ELF.*executable' | head -1 | cut -d: -f1)
           test -n "$bin"
           chmod +x "$bin"
           "$bin" --headless --recover="$PWD/$(cat pckpath)" --output="$PWD/recovered"
