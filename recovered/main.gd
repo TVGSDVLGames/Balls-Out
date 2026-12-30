@@ -32,6 +32,14 @@ var audio_enabled: bool = true
 var stage_fx: TextureRect
 var rng: = RandomNumberGenerator.new()
 var cache: Dictionary = {}
+var preview_motion: Tween
+var archive_filter: int = 0
+var claimed_milestones: int = 0
+var exchange_total: int = 0
+const ARCHIVE_FILTERS = ["ALL RECORDS", "OWNED", "MISSING", "FOIL VARIANTS"]
+const MILESTONE_STEP = 5
+const MILESTONE_REWARD = 250
+const EXCHANGE_VALUE = 50
 
 func _ready() -> void :
 	rng.randomize()
@@ -69,11 +77,13 @@ func load_save() -> void :
 	pending = d.get("pending", [])
 	revealed = clampi(int(d.get("revealed", 0)), 0, pending.size())
 	audio_enabled = bool(d.get("audio", true))
+	claimed_milestones = maxi(0, int(d.get("claimed_milestones", 0)))
+	exchange_total = maxi(0, int(d.get("exchange_total", 0)))
 
 func save_game() -> void :
 	var f: = FileAccess.open(SAVE, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled}))
+		f.store_string(JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled, "claimed_milestones": claimed_milestones, "exchange_total": exchange_total}))
 
 func tex(n: String) -> Texture2D:
 	if not cache.has(n): cache[n] = load(ASSET + n + ".png")
@@ -146,6 +156,7 @@ func finish_roll() -> int:
 	return 0
 
 func render() -> void :
+	stop_preview()
 	shown_face = false
 	primary = null
 	if is_instance_valid(ui):
@@ -311,6 +322,77 @@ func open_pack() -> void :
 	_resize()
 	play_sound(1)
 
+func stop_preview() -> void:
+	if preview_motion != null and preview_motion.is_valid():
+		preview_motion.kill()
+	preview_motion = null
+
+func preview_finish(card: TextureRect, finish: int, is_active: bool) -> void:
+	if finish <= 0: return
+	var edge := Panel.new()
+	card.add_child(edge)
+	edge.size = card.size
+	edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var frame := StyleBoxFlat.new()
+	frame.bg_color = Color(0, 0, 0, 0)
+	frame.border_color = COLORS[finish]
+	frame.set_border_width_all(2 if finish == 1 else 4)
+	frame.set_corner_radius_all(6)
+	frame.shadow_color = Color(COLORS[finish], 0.45)
+	frame.shadow_size = 7 if finish == 1 else 14
+	edge.add_theme_stylebox_override("panel", frame)
+	card.set_meta("preview_edge", edge)
+	if not is_active:
+		edge.modulate.a = 0.65
+		return
+	var motion := card.create_tween().set_loops()
+	var interval: float = [0.0, 0.62, 0.52, 0.39][finish]
+	var amplitude: float = [0.0, 0.010, 0.024, 0.045][finish]
+	motion.tween_property(card, "rotation", -amplitude, interval).set_trans(Tween.TRANS_SINE)
+	motion.parallel().tween_property(edge, "modulate:a", 0.42, interval)
+	motion.tween_property(card, "rotation", amplitude, interval).set_trans(Tween.TRANS_SINE)
+	motion.parallel().tween_property(edge, "modulate:a", 1.0, interval)
+	motion.tween_property(card, "rotation", 0.0, interval * 0.55).set_trans(Tween.TRANS_SINE)
+	motion.tween_interval(0.20)
+	preview_motion = motion
+
+func dossier_walkout(record: Dictionary, finish: int, top: float) -> void:
+	var panel := box(ui, 0, 0, W, H)
+	var backdrop := pic(panel, "stage_gold" if finish == 2 else "stage_crimson", Rect2(0, 0, W, H), true)
+	backdrop.modulate = Color(0.45, 0.45, 0.49)
+	var frame_w := minf(W * 0.73, H * 0.54)
+	var frame_h := frame_w / 0.74
+	var y := maxf(32, (H - frame_h) / 2)
+	var card := pic(panel, "back", Rect2((W - frame_w) / 2, y, frame_w, frame_h))
+	card.pivot_offset = card.size / 2
+	card.scale = Vector2(0.80, 0.80)
+	card.modulate.a = 0.0
+	var heading := text_at(panel, "CLASSIFIED ARCHIVE  /  " + FINISHES[finish], Rect2(0, 13, W, 45), 23, COLORS[finish], true)
+	var hint := text_at(panel, "", Rect2(0, H - 108, W, 44), 31, Color.WHITE, true)
+	var detail_label := text_at(panel, "", Rect2(0, H - 58, W, 38), 20, COLORS[finish], true)
+	var enter := panel.create_tween().set_parallel(true)
+	enter.tween_property(card, "scale", Vector2.ONE, 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	enter.tween_property(card, "modulate:a", 1.0, 0.45)
+	await enter.finished
+	light_sweep(card, COLORS[finish], 0.72, 0.75)
+	hint.text = str(record.get("year", "")).to_upper()
+	play_sound(1)
+	await get_tree().create_timer(0.40).timeout
+	detail_label.text = str(record.get("loc", "")).to_upper()
+	play_sound(2)
+	await get_tree().create_timer(0.50 if finish == 2 else 0.78).timeout
+	hint.text = str(record.get("case", "")).to_upper()
+	hint.add_theme_font_size_override("font_size", 28 if portrait_layout else 36)
+	card.texture = tex(str(record.id))
+	pic(card, "finish%d" % finish, Rect2(Vector2.ZERO, card.size))
+	light_sweep(card, COLORS[finish], 0.85, 0.8)
+	play_sound(finish + 1)
+	await get_tree().create_timer(0.85).timeout
+	var leave := panel.create_tween()
+	leave.tween_property(panel, "modulate:a", 0.0, 0.28)
+	await leave.finished
+	panel.queue_free()
+
 func draw_reveal(top: float) -> void :
 	text_at(ui, "RECORD %d OF %d" % [mini(revealed + 1, pending.size()), pending.size()], Rect2(0, top, W, 40), 24, Color("e8c082"), true)
 	var i: = mini(revealed, pending.size() - 1)
@@ -336,6 +418,7 @@ func draw_reveal(top: float) -> void :
 		if j < revealed and int(item.finish) > 0: pic(sc, "finish%d" % int(item.finish), Rect2(Vector2.ZERO, sc.size))
 		sc.modulate = Color(0.8, 0.8, 0.84) if j < revealed else Color(0.55, 0.55, 0.6)
 		sc.pivot_offset = sc.size / 2
+		if j >= revealed: preview_finish(sc, int(item.finish), false)
 		var deal: = sc.create_tween()
 		deal.tween_interval(float(j) * 0.065)
 		deal.tween_property(sc, "position:y", y, 0.32).from(y + 25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
@@ -345,6 +428,7 @@ func draw_reveal(top: float) -> void :
 
 	hero = pic(ui, "back", Rect2(W / 2 - cw / 2, top + 43 + (rail_h + 12 if portrait_layout else 0.0), cw, ch))
 	hero.pivot_offset = hero.size / 2
+	preview_finish(hero, int(pending[i].finish), true)
 	primary = button(ui, "REVEAL RECORD", Rect2(W / 2 - minf(175, W * 0.34), H - 113, minf(350, W * 0.68), 54), reveal_one, true)
 	button(ui, "REVEAL ALL", Rect2(W / 2 - minf(100, W * 0.25), H - 49, minf(200, W * 0.5), 38), reveal_all)
 
@@ -367,6 +451,12 @@ func reveal_one() -> void :
 	primary.disabled = true
 	var d: Dictionary = pending[revealed]
 	var f: = int(d.finish)
+	stop_preview()
+	hero.rotation = 0.0
+	if hero.has_meta("preview_edge"):
+		var edge = hero.get_meta("preview_edge")
+		if is_instance_valid(edge): edge.queue_free()
+		hero.remove_meta("preview_edge")
 	var cue: = text_at(ui, "CHECKING RECORD", Rect2(0, H - 151, W, 30), 20, Color("d5dce8"), true)
 	var t: = create_tween().set_parallel(true)
 	t.tween_property(hero, "scale", Vector2(1.08, 1.08), 0.36).set_trans(Tween.TRANS_SINE)
@@ -401,6 +491,8 @@ func reveal_one() -> void :
 		anticipation.tween_property(hero, "rotation", 0.025, 0.32).set_trans(Tween.TRANS_SINE)
 		await anticipation.finished
 		await get_tree().create_timer(0.18 + f * 0.22).timeout
+	if f >= 2:
+		await dossier_walkout(find_record(str(d.id)), f, 0.0)
 	var flip: = create_tween().set_parallel(true)
 	flip.tween_property(hero, "scale:x", 0.025, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	flip.tween_property(hero, "rotation", 0.0, 0.28)
@@ -466,9 +558,8 @@ func draw_results(top: float) -> void :
 		face.scale = Vector2(0.92, 0.92)
 		var arrival := face.create_tween()
 		arrival.tween_interval(float(i) * 0.085)
-		arrival.set_parallel(true)
 		arrival.tween_property(face, "modulate:a", 1.0, 0.25)
-		arrival.tween_property(face, "scale", Vector2.ONE, 0.32).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		arrival.parallel().tween_property(face, "scale", Vector2.ONE, 0.32).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	primary = button(ui, "FILE RECORDS  /  CONTINUE", Rect2(W / 2 - minf(220, W * 0.44), H - 65, minf(440, W * 0.88), 50), finish_pack, true)
 
 func finish_pack() -> void :
@@ -491,12 +582,66 @@ func _archive() -> void :
 	state = "archive"
 	render()
 
+func exchangeable_count() -> int:
+	var total := 0
+	for id in owned:
+		var entry: Dictionary = owned[id]
+		total += maxi(0, int(entry.count) - maxi(1, entry.finishes.size()))
+	return total
+
+func exchange_duplicates() -> void:
+	if busy or exchangeable_count() == 0: return
+	var total := exchangeable_count()
+	for id in owned:
+		var entry: Dictionary = owned[id]
+		entry.count = mini(int(entry.count), maxi(1, entry.finishes.size()))
+		owned[id] = entry
+	credits += total * EXCHANGE_VALUE
+	exchange_total += total
+	save_game()
+	play_sound(3)
+	render()
+
+func available_milestones() -> int:
+	return maxi(0, floori(float(owned.size()) / MILESTONE_STEP) - claimed_milestones)
+
+func claim_milestones() -> void:
+	if busy or available_milestones() == 0: return
+	var amount := available_milestones()
+	claimed_milestones += amount
+	credits += amount * MILESTONE_REWARD
+	save_game()
+	play_sound(3)
+	render()
+
+func cycle_archive_filter() -> void:
+	if busy: return
+	archive_filter = (archive_filter + 1) % ARCHIVE_FILTERS.size()
+	render()
+
+func archive_matches(record: Dictionary) -> bool:
+	var has_record := owned.has(record.id)
+	match archive_filter:
+		1: return has_record
+		2: return not has_record
+		3: return has_record and owned[record.id].finishes.any(func(f): return int(f) > 0)
+	return true
+
 func draw_archive(top: float) -> void :
 	text_at(ui, "ARCHIVE  /  %d OF %d RECORDS  •  %d PACKS" % [owned.size(), records.size(), packs], Rect2(0, top, W, 42), 22, Color("e8c082"), true)
+	var filter_width := (W - 48) / 3.0
+	button(ui, ARCHIVE_FILTERS[archive_filter], Rect2(12, top + 47, filter_width, 46), cycle_archive_filter)
+	var dup_count := exchangeable_count()
+	var exchange_btn := button(ui, "EXCHANGE %d" % dup_count, Rect2(24 + filter_width, top + 47, filter_width, 46), exchange_duplicates)
+	exchange_btn.disabled = dup_count == 0
+	exchange_btn.tooltip_text = "50 credits per spare copy. Preserves one of every collected finish."
+	var reward_btn := button(ui, "REWARDS +%d" % (available_milestones() * MILESTONE_REWARD), Rect2(36 + filter_width * 2, top + 47, filter_width, 46), claim_milestones)
+	reward_btn.disabled = available_milestones() == 0
+	reward_btn.tooltip_text = "250 credits for every 5 distinct records."
 	var scroll: = ScrollContainer.new()
 	ui.add_child(scroll)
-	scroll.position = Vector2(18, top + 50)
-	scroll.size = Vector2(W - 36, H - top - 64)
+	scroll.position = Vector2(18, top + 105)
+	scroll.size = Vector2(W - 36, H - top - 119)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	var grid: = GridContainer.new()
 	grid.columns = 2 if portrait_layout else 6
@@ -506,6 +651,7 @@ func draw_archive(top: float) -> void :
 	scroll.add_child(grid)
 	var cw: = (W - 56 - (grid.columns - 1) * 12) / grid.columns
 	for r in records:
+		if not archive_matches(r): continue
 		var vb: = VBoxContainer.new()
 		vb.custom_minimum_size = Vector2(cw, cw / 0.74 + 40)
 		grid.add_child(vb)
@@ -518,9 +664,14 @@ func draw_archive(top: float) -> void :
 		b.disabled = not is_owned
 		if not is_owned: b.modulate = Color(0.45, 0.45, 0.5)
 		vb.add_child(b)
+		if is_owned:
+			var finishes: Array = owned[r.id].finishes
+			var highest := 0
+			for variant in finishes: highest = maxi(highest, int(variant))
+			if highest > 0: pic(b, "finish%d" % highest, Rect2(0, 0, cw, cw / 0.74))
 		b.pressed.connect(_show_detail.bind(r.id))
 		var l: = Label.new()
-		l.text = ("×%d  /  %s" % [int(owned[r.id].count), r.case]) if is_owned else "UNFILED  /  " + r.id
+		l.text = ("×%d  /  %d OF 4 FOILS" % [int(owned[r.id].count), owned[r.id].finishes.size()]) if is_owned else "UNFILED  /  " + r.id
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		vb.add_child(l)
@@ -545,6 +696,11 @@ func _show_detail(id: String) -> void :
 	var tw: = W - tx - 30
 	text_at(shade, r.case.to_upper(), Rect2(tx, ty, tw, 42), 28, Color("e8c082"))
 	text_at(shade, r.year + "  /  " + r.loc, Rect2(tx, ty + 46, tw, 34), 20)
+	if owned.has(id):
+		var names: Array[String] = []
+		for variant in owned[id].finishes: names.append(FINISHES[int(variant)])
+		var foil_text := text_at(shade, "FINISHES: " + ", ".join(names), Rect2(tx, ty + 230, tw, 64), 16, Color("e8c082"))
+		foil_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var desc: = text_at(shade, r.description, Rect2(tx, ty + 85, tw, 140), 20, Color("dce4ef"))
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	button(shade, "READ SOURCE", Rect2(tx, H - 125, minf(tw, 300), 50), func(): OS.shell_open(r.url))
@@ -564,6 +720,7 @@ func play_sound(n: int) -> void :
 	var path: = ASSET + "cue%d.wav" % mini(n, 4)
 	if ResourceLoader.exists(path):
 		snd.stream = load(path)
+		snd.pitch_scale = [1.0, 1.02, 0.88, 0.96, 0.79][mini(n, 4)]
 		snd.play()
 
 func _unhandled_input(event: InputEvent) -> void :
