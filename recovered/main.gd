@@ -6,7 +6,6 @@ const SAVE_BACKUP = "user://case_archive_v2.bak"
 const SAVE_TEMP = "user://case_archive_v2.tmp"
 const BUILD_VERSION = "1.0"
 var qa_local: bool = false
-var resize_pending: bool = false
 var recovered_save: bool = false
 var save_failed: bool = false
 var archive_page: int = 0
@@ -123,15 +122,20 @@ func read_save(path: String) -> Dictionary:
 	if not data.owned is Dictionary or not data.get("pending", []) is Array: return {}
 	if not data.credits is float and not data.credits is int: return {}
 	if data.get("pending", []).size() != 0 and data.pending.size() != 5: return {}
+	for field in ["revealed", "packs", "claimed_milestones", "exchange_total", "pack_theme", "pending_theme", "redeemed_count"]:
+		var value = data.get(field, 0)
+		if not value is int and not value is float: return {}
 	if int(data.get("revealed", 0)) < 0 or int(data.get("revealed", 0)) > data.get("pending", []).size(): return {}
 	for id in data.owned:
 		if find_record(str(id)).is_empty(): return {}
 		if not data.owned[id] is Dictionary or not data.owned[id].get("finishes", []) is Array: return {}
-		if data.owned[id].finishes.is_empty(): return {}
-		for value in data.owned[id].finishes:
+		var finishes: Array = data.owned[id].get("finishes", [])
+		if finishes.is_empty(): return {}
+		for value in finishes:
 			if (not value is int and not value is float) or int(value) < 0 or int(value) > 3: return {}
 	for item in data.get("pending", []):
 		if not item is Dictionary or not item.has("id") or not item.has("finish"): return {}
+		if not item.finish is int and not item.finish is float: return {}
 		if find_record(str(item.id)).is_empty() or int(item.finish) < 0 or int(item.finish) > 3: return {}
 	if not data.get("claimed_sets", []) is Array: return {}
 	return data
@@ -741,6 +745,7 @@ func reveal_one() -> void :
 	primary.text = "VIEW PACK" if revealed == pending.size() else "NEXT RECORD"
 	primary.pressed.disconnect(reveal_one)
 	primary.pressed.connect(_next_record)
+	publish_qa()
 
 func _next_record() -> void :
 	if busy: return
@@ -1153,7 +1158,7 @@ func publish_qa() -> void:
 		if is_instance_valid(control):
 			var r := control.get_global_rect()
 			targets[key] = {"x": r.position.x + r.size.x * 0.5, "y": r.position.y + r.size.y * 0.5}
-	var snapshot := {"version": BUILD_VERSION, "state": state, "credits": credits, "packs": packs, "revealed": revealed, "owned": owned.size(), "pending": pending.size(), "width": W, "height": H, "portrait": portrait_layout, "targets": targets}
+	var snapshot := {"version": BUILD_VERSION, "state": state, "credits": credits, "packs": packs, "revealed": revealed, "owned": owned.size(), "pending": pending.size(), "width": W, "height": H, "portrait": portrait_layout, "shown_face": shown_face, "targets": targets}
 	JavaScriptBridge.eval("window.__caseArchiveQA = " + JSON.stringify(snapshot))
 
 func _exit_tree() -> void:
