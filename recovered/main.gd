@@ -882,9 +882,12 @@ func _show_detail(id: String) -> void :
 		foil_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var desc: = text_at(shade, r.description, Rect2(tx, ty + 85, tw, 140), 20, Color("dce4ef"))
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	button(shade, "READ SOURCE", Rect2(tx, H - 125, minf(tw, 300), 50), func(): OS.shell_open(r.url))
+	var art_label := text_at(shade, str(r.get("artwork_type", "Historical record")), Rect2(tx, H - 178, tw, 42), 15, Color("b5c0cf"))
+	art_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var source_width := minf(tw, 300.0) if not r.has("photo_source") else (tw - 8.0) / 2.0
+	button(shade, "READ SOURCE", Rect2(tx, H - 125, source_width, 50), func(): OS.shell_open(r.url))
 	if r.has("photo_source"):
-		button(shade, "PHOTO CREDIT", Rect2(tx + minf(tw, 300) + 8, H - 125, minf(180, maxf(100, tw - 308)), 50), func(): OS.shell_open(r.photo_source))
+		button(shade, "PHOTO CREDIT", Rect2(tx + source_width + 8, H - 125, source_width, 50), func(): OS.shell_open(r.photo_source))
 	var close: = button(shade, "CLOSE", Rect2(tx, H - 62, minf(tw, 300), 48), func(): shade.queue_free(), true)
 	close.grab_focus()
 
