@@ -306,5 +306,31 @@
     "url": "https://law.justia.com/cases/california/court-of-appeal/3d/61/102.html",
     "rarity": 0,
     "kind": "Person record"
+  },
+  {
+    "id": "029",
+    "case": "Al Capone",
+    "year": "1931",
+    "loc": "Chicago, IL",
+    "name": "Tax evasion conviction",
+    "rarity": 0,
+    "description": "Capone was convicted of federal income tax evasion in 1931.",
+    "url": "https://www.fbi.gov/history/cases-and-criminals/al-capone",
+    "kind": "Person record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:Al_Capone_in_1929.jpg",
+    "photo_license": "Public domain in the United States"
+  },
+  {
+    "id": "030",
+    "case": "John Dillinger",
+    "year": "1934",
+    "loc": "Midwestern US",
+    "name": "Federal investigation",
+    "rarity": 0,
+    "description": "Dillinger became the subject of a federal investigation during the 1930s bank robbery cases.",
+    "url": "https://www.fbi.gov/history/cases-and-criminals/john-dillinger",
+    "kind": "Person record",
+    "photo_source": "https://commons.wikimedia.org/wiki/File:John_Dillinger_mug_shot.jpg",
+    "photo_license": "Public domain in the United States"
   }
 ]
