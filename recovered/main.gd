@@ -928,10 +928,10 @@ func _show_detail(id: String, finish: int = -1) -> void:
 	var bw := (tw - 12) / 4
 	for variant in range(4):
 		var names := ["BASE", "BLUE", "GOLD", "CRIMSON"]
-		var caption := names[variant] + (" ✓" if has_finish(id, variant) else "")
+		var caption: String = names[variant] + (" ✓" if has_finish(id, variant) else "")
 		var b := button(shade, caption, Rect2(tx + variant * (bw + 4), tab_y + 34, bw, 48), _show_detail.bind(id, variant), variant == detail_finish)
 		b.add_theme_font_size_override("font_size", 14 if portrait_layout else 17)
-	var status := "COLLECTED  /  " + FINISHES[detail_finish] if has_finish(id, detail_finish) else "MISSING  /  " + FINISHES[detail_finish]
+	var status: String = "COLLECTED  /  " + FINISHES[detail_finish] if has_finish(id, detail_finish) else "MISSING  /  " + FINISHES[detail_finish]
 	text_at(shade, status, Rect2(tx, tab_y + 86, tw, 31), 17, COLORS[detail_finish])
 	if state == "archive":
 		var cost: int = REDEEM_COSTS[detail_finish]
