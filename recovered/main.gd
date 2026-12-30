@@ -4,7 +4,9 @@ const COST = 250
 const SAVE = "user://case_archive_v2.json"
 const SAVE_BACKUP = "user://case_archive_v2.bak"
 const SAVE_TEMP = "user://case_archive_v2.tmp"
-const BUILD_VERSION = "1.0 RC1"
+const BUILD_VERSION = "1.0"
+var qa_local: bool = false
+var resize_pending: bool = false
 var recovered_save: bool = false
 var save_failed: bool = false
 var archive_page: int = 0
@@ -76,6 +78,8 @@ var detail_finish: int = 0
 
 func _ready() -> void :
 	rng.randomize()
+	if OS.has_feature("web"):
+		qa_local = JavaScriptBridge.eval("location.hostname === '127.0.0.1' || location.hostname === 'localhost'") == true
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string("res://cards.json"))
 	if parsed is Array:
 		records = parsed
@@ -112,11 +116,20 @@ func _resize() -> void :
 
 func read_save(path: String) -> Dictionary:
 	if not FileAccess.file_exists(path): return {}
-	var data = JSON.parse_string(FileAccess.get_file_as_string(path))
+	var parser := JSON.new()
+	if parser.parse(FileAccess.get_file_as_string(path)) != OK: return {}
+	var data = parser.data
 	if not data is Dictionary or not data.has("credits") or not data.has("owned"): return {}
 	if not data.owned is Dictionary or not data.get("pending", []) is Array: return {}
+	if not data.credits is float and not data.credits is int: return {}
+	if data.get("pending", []).size() != 0 and data.pending.size() != 5: return {}
+	if int(data.get("revealed", 0)) < 0 or int(data.get("revealed", 0)) > data.get("pending", []).size(): return {}
 	for id in data.owned:
+		if find_record(str(id)).is_empty(): return {}
 		if not data.owned[id] is Dictionary or not data.owned[id].get("finishes", []) is Array: return {}
+		if data.owned[id].finishes.is_empty(): return {}
+		for value in data.owned[id].finishes:
+			if (not value is int and not value is float) or int(value) < 0 or int(value) > 3: return {}
 	for item in data.get("pending", []):
 		if not item is Dictionary or not item.has("id") or not item.has("finish"): return {}
 		if find_record(str(item.id)).is_empty() or int(item.finish) < 0 or int(item.finish) > 3: return {}
@@ -130,7 +143,9 @@ func load_save() -> void :
 		d = read_save(SAVE_TEMP)
 		if d.is_empty(): d = read_save(SAVE_BACKUP)
 		recovered_save = not d.is_empty()
-	if d.is_empty(): return
+	if d.is_empty():
+		save_failed = FileAccess.file_exists(SAVE) or FileAccess.file_exists(SAVE_BACKUP) or FileAccess.file_exists(SAVE_TEMP)
+		return
 	credits = maxi(0, int(d.get("credits", 1500)))
 	packs = int(d.get("packs", 0))
 	owned = d.get("owned", {})
@@ -277,22 +292,25 @@ func render() -> void :
 	var logo_w: = minf(320.0, W * 0.42)
 	pic(ui, "logo", Rect2(18, 12, logo_w, head - 20))
 	money = text_at(ui, "%d  CR   |   %d / %d" % [credits, owned.size(), records.size()], Rect2(W - logo_w - 20, 16, logo_w, 42), 20, Color("e8c082"), true)
-	var tabw: = minf(145.0, (W - 32) / 3.0)
-	button(ui, "ARCHIVE", Rect2(W - tabw - 16, head, tabw, 42), _archive)
-	button(ui, "PACKS", Rect2(W - 2 * tabw - 24, head, tabw, 42), _shop)
-	button(ui, "SOUND: " + ("ON" if audio_enabled else "OFF"), Rect2(16, head, tabw, 42), toggle_audio)
+	text_at(ui, "VERSION " + BUILD_VERSION, Rect2(W - logo_w - 20, 45, logo_w, 24), 13, Color("a9b6c8"), true)
+	var tabw: = minf(185.0 if portrait_layout else 145.0, (W - 48) / 3.0)
+	button(ui, "ARCHIVE", Rect2(W - tabw - 16, head, tabw, 56 if portrait_layout else 42), _archive)
+	button(ui, "PACKS", Rect2(W - 2 * tabw - 24, head, tabw, 56 if portrait_layout else 42), _shop)
+	button(ui, "SOUND: " + ("ON" if audio_enabled else "OFF"), Rect2(16, head, tabw, 56 if portrait_layout else 42), toggle_audio)
+	var content_top := head + (70.0 if portrait_layout else 58.0)
 	match state:
-		"shop": draw_shop(head + 58)
-		"reveal": draw_reveal(head + 58)
-		"results": draw_results(head + 58)
-		"archive": draw_archive(head + 58)
+		"shop": draw_shop(content_top)
+		"reveal": draw_reveal(content_top)
+		"results": draw_results(content_top)
+		"archive": draw_archive(content_top)
 	if is_instance_valid(primary): primary.grab_focus()
 	elif state == "archive":
 		var archive_focus := ui.find_child("ArchiveFilter", true, false)
 		if archive_focus is Control: archive_focus.grab_focus()
 	if save_failed or recovered_save:
 		var message := "SAVE FAILED — PROGRESS MAY NOT PERSIST" if save_failed else "BACKUP SAVE RECOVERED"
-		text_at(ui, message, Rect2(12, 54, W - 24, 24), 13, Color("ffe0a2"), true)
+		text_at(ui, message, Rect2(12, 76 if portrait_layout else 61, W - 24, 20), 12, Color("ffe0a2"), true)
+	publish_qa()
 
 func pack_pool(theme: int) -> Array:
 	var pool: Array = []
@@ -316,19 +334,19 @@ func draw_shop(top: float) -> void :
 	button(ui, "‹", Rect2(18, top, 50, 44), change_theme.bind(-1))
 	button(ui, "›", Rect2(W - 68, top, 50, 44), change_theme.bind(1))
 	text_at(ui, "%d RECORDS IN SERIES" % pack_pool(pack_theme).size(), Rect2(0, top + 42, W, 28), 15, Color("d5dce8"), true)
-	var ph: = maxf(120.0, H - top - 201)
+	var ph := maxf(120.0, minf(H - top - (255 if portrait_layout else 201), W * 1.16))
 	hero = pic(ui, pack_art("pack", pack_theme), Rect2(W / 2 - ph * 0.4, top + 71, ph * 0.8, ph - 42))
 	hero.pivot_offset = hero.size / 2
 	pack_hover = hero.create_tween().set_loops()
 	var base_y := hero.position.y
 	pack_hover.tween_property(hero, "position:y", base_y - 7.0, 1.8).set_trans(Tween.TRANS_SINE)
 	pack_hover.tween_property(hero, "position:y", base_y, 1.8).set_trans(Tween.TRANS_SINE)
-	var y: = H - 106
-	primary = button(ui, "OPEN PACK   /   250 CR", Rect2(W / 2 - minf(220, W * 0.43), y, minf(440, W * 0.86), 54), open_pack, true)
+	var y := H - (140.0 if portrait_layout else 106.0)
+	primary = button(ui, "OPEN PACK   /   250 CR", Rect2(W / 2 - minf(255, W * 0.43), y, minf(510, W * 0.86), 74 if portrait_layout else 54), open_pack, true)
 	primary.disabled = credits < COST or pack_pool(pack_theme).is_empty()
 	text_at(ui, "5 records  •  Cosmetic foil odds: 62.5% / 25% / 10% / 2.5%", Rect2(0, H - 46, W, 28), 14, Color("c9d0db"), true)
 	if credits < COST:
-		button(ui, "CLAIM 1000 DEMO CREDITS", Rect2(W / 2 - 165, y - 47, 330, 40), claim)
+		button(ui, "CLAIM 1000 FREE CREDITS", Rect2(W / 2 - 190, y - (68 if portrait_layout else 47), 380, 60 if portrait_layout else 40), claim).grab_focus()
 
 func claim() -> void :
 	if credits >= COST: return
@@ -580,22 +598,21 @@ func draw_reveal(top: float) -> void :
 	if selected_index < revealed or selected_index >= pending.size(): selected_index = revealed
 	var i := mini(selected_index, pending.size() - 1)
 	if i < 0: return
-	var ch: = maxf(90, H - top - 215)
-	var cw: = ch * 0.74
-
-	var rail_w: = minf(W * 0.115, cw * 0.62)
-	var rail_h: = rail_w / 0.74
+	var ch := maxf(90, H - top - (280.0 if portrait_layout else 215.0))
+	var cw := minf(ch * 0.74, W * 0.74 if portrait_layout else W * 0.36)
+	ch = cw / 0.74
+	var rail_w := minf(W * 0.145, 100.0) if portrait_layout else minf(W * 0.115, cw * 0.62)
+	var rail_h := rail_w / 0.74
+	var side_slot := 0
 	for j in range(pending.size()):
 		if j == i: continue
-		var side: float = -1.0 if j < i else 1.0
-		var order: int = absi(j - i) - 1
-		var x: float = W / 2 - cw / 2 - rail_w - 22 - (order % 2) * (rail_w + 10) if side < 0 else W / 2 + cw / 2 + 22 + (order % 2) * (rail_w + 10)
-		var y: float = top + 60 + floori(float(order) / 2.0) * (rail_h + 18)
+		var left_side := side_slot < 2
+		var x: float = W / 2 - cw / 2 - rail_w - 32 if left_side else W / 2 + cw / 2 + 32
+		var y: float = top + 49 + (side_slot % 2) * (rail_h + 12)
 		if portrait_layout:
-			rail_w = minf(W * 0.14, 65)
-			rail_h = rail_w / 0.74
 			x = (W - 5 * rail_w - 4 * 7) / 2 + j * (rail_w + 7)
 			y = top + 42
+		side_slot += 1
 		var item: Dictionary = pending[j]
 		var sc: = pic(ui, item.id if j < revealed else "back", Rect2(x, y, rail_w, rail_h))
 		if j < revealed and int(item.finish) > 0: pic(sc, "finish%d" % int(item.finish), Rect2(Vector2.ZERO, sc.size))
@@ -603,7 +620,7 @@ func draw_reveal(top: float) -> void :
 		sc.pivot_offset = sc.size / 2
 		if j >= revealed:
 			preview_finish(sc, int(item.finish), false)
-			var pick := button(sc, "SELECT %d" % (j + 1), Rect2(0, rail_h - 25, rail_w, 26), choose_card.bind(j))
+			var pick := button(sc, "SELECT %d" % (j + 1), Rect2(0, rail_h - (48 if portrait_layout else 29), rail_w, 48 if portrait_layout else 29), choose_card.bind(j))
 			pick.add_theme_font_size_override("font_size", 12)
 			sc.mouse_filter = Control.MOUSE_FILTER_STOP
 			sc.gui_input.connect(func(event: InputEvent):
@@ -613,14 +630,16 @@ func draw_reveal(top: float) -> void :
 		deal.tween_interval(float(j) * 0.065)
 		deal.tween_property(sc, "position:y", y, 0.32).from(y + 25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	if portrait_layout:
-		ch = maxf(80.0, ch - rail_h - 12)
-		cw = ch * 0.74
+		ch = maxf(80.0, minf(ch, H - top - rail_h - 278.0))
+		cw = minf(ch * 0.74, W * 0.74)
+		ch = cw / 0.74
 
 	hero = pic(ui, "back", Rect2(W / 2 - cw / 2, top + 43 + (rail_h + 12 if portrait_layout else 0.0), cw, ch))
 	hero.pivot_offset = hero.size / 2
 	preview_finish(hero, int(pending[i].finish), true)
-	primary = button(ui, "REVEAL RECORD %d" % (i + 1), Rect2(W / 2 - minf(175, W * 0.34), H - 113, minf(350, W * 0.68), 54), reveal_one, true)
-	button(ui, "REVEAL ALL", Rect2(W / 2 - minf(100, W * 0.25), H - 49, minf(200, W * 0.5), 38), reveal_all)
+	primary = button(ui, "REVEAL RECORD %d" % (i + 1), Rect2(W / 2 - minf(220, W * 0.38), H - (156 if portrait_layout else 113), minf(440, W * 0.76), 74 if portrait_layout else 54), reveal_one, true)
+	var all_btn := button(ui, "REVEAL ALL", Rect2(W / 2 - minf(140, W * 0.29), H - (69 if portrait_layout else 49), minf(280, W * 0.58), 60 if portrait_layout else 38), reveal_all)
+	all_btn.name = "RevealAll"
 
 func grant_one(index: int = -1) -> void :
 	if revealed >= pending.size(): return
@@ -746,11 +765,12 @@ func draw_results(top: float) -> void :
 		var d: Dictionary = pending[i]
 		var row: = floori(float(i) / float(cols))
 		var col: int = i % cols
-		var x: float = W / 2 - cols * (cw + 12) / 2 + col * (cw + 12)
+		var row_count := mini(cols, pending.size() - int(row) * cols)
+		var x: float = (W - (row_count * cw + (row_count - 1) * 12)) / 2 + col * (cw + 12)
 		var y: = top + 43 + float(row) * (ch + 35)
 		var face: = pic(ui, d.id, Rect2(x, y, cw, ch))
 		if int(d.finish) > 0: animated_finish(face, int(d.finish), Rect2(Vector2.ZERO, face.size))
-		button(ui, FINISHES[int(d.finish)], Rect2(x, y + ch, cw, 32), _show_detail.bind(d.id))
+		button(ui, FINISHES[int(d.finish)], Rect2(x, y + ch, cw, 32), _show_detail.bind(d.id, int(d.finish)))
 		face.modulate.a = 0.0
 		face.pivot_offset = face.size / 2
 		face.scale = Vector2(0.92, 0.92)
@@ -758,7 +778,7 @@ func draw_results(top: float) -> void :
 		arrival.tween_interval(float(i) * 0.085)
 		arrival.tween_property(face, "modulate:a", 1.0, 0.25)
 		arrival.parallel().tween_property(face, "scale", Vector2.ONE, 0.32).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	primary = button(ui, "FILE RECORDS  /  CONTINUE", Rect2(W / 2 - minf(220, W * 0.44), H - 65, minf(440, W * 0.88), 50), finish_pack, true)
+	primary = button(ui, "FILE RECORDS  /  CONTINUE", Rect2(W / 2 - minf(255, W * 0.44), H - (86 if portrait_layout else 65), minf(510, W * 0.88), 74 if portrait_layout else 50), finish_pack, true)
 
 func finish_pack() -> void :
 	if busy: return
@@ -1125,8 +1145,24 @@ func layer_sound(n: int, gain: float, pitch: float) -> void:
 		player.pitch_scale = pitch
 		player.play()
 
+func publish_qa() -> void:
+	if not qa_local: return
+	var targets := {}
+	for key in ["primary", "RevealAll"]:
+		var control: Control = primary if key == "primary" else ui.find_child(key, true, false)
+		if is_instance_valid(control):
+			var r := control.get_global_rect()
+			targets[key] = {"x": r.position.x + r.size.x * 0.5, "y": r.position.y + r.size.y * 0.5}
+	var snapshot := {"version": BUILD_VERSION, "state": state, "credits": credits, "packs": packs, "revealed": revealed, "owned": owned.size(), "pending": pending.size(), "width": W, "height": H, "portrait": portrait_layout, "targets": targets}
+	JavaScriptBridge.eval("window.__caseArchiveQA = " + JSON.stringify(snapshot))
+
 func _exit_tree() -> void:
 	stop_preview()
+	modal_focus.clear()
+	modal_focus_modes.clear()
+	prior_focus = null
+	detail_modal = null
+	detail_card = null
 	if pack_hover != null and pack_hover.is_valid(): pack_hover.kill()
 	if is_instance_valid(snd):
 		snd.stop()
