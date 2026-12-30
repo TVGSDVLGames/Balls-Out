@@ -1,0 +1,492 @@
+extends Control
+
+const COST = 250
+const SAVE = "user://case_archive_v2.json"
+const FINISHES = ["ARCHIVAL", "BLUE FOIL", "GOLD FOIL", "CRIMSON FOIL"]
+const COLORS = [Color("bbc9da"), Color("5d9eff"), Color("ffcc76"), Color("ff6565")]
+const ASSET = "res://assets/"
+var records: Array = []
+var credits: int = 1500
+var owned: Dictionary = {}
+var packs: int = 0
+var pending: Array = []
+var revealed: int = 0
+var state: String = "shop"
+var busy: bool = false
+var ui: Control
+var primary: Button
+var hero: TextureRect
+var money: Label
+var selected_id: String = ""
+var detail: PanelContainer
+var stage: TextureRect
+var cinematic_fx: bool = false
+var shown_face: bool = false
+var sequence: int = 0
+var last_size: = Vector2.ZERO
+var portrait_layout: bool = false
+var W: float = 1280
+var H: float = 720
+var snd: AudioStreamPlayer
+var audio_enabled: bool = true
+var stage_fx: TextureRect
+var rng: = RandomNumberGenerator.new()
+var cache: Dictionary = {}
+
+func _ready() -> void :
+	rng.randomize()
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string("res://cards.json"))
+	if parsed is Array:
+		records = parsed
+	load_save()
+	snd = AudioStreamPlayer.new()
+	add_child(snd)
+	get_viewport().size_changed.connect(_resize)
+	if not pending.is_empty():
+		state = "results" if revealed == pending.size() else "reveal"
+	_resize()
+
+func _resize() -> void :
+	if busy or shown_face: return
+	var win: = get_window()
+	var physical: = win.size
+	var target: = Vector2i(640, 1200) if physical.x < physical.y else Vector2i(1280, 720)
+	if win.content_scale_size != target:
+		win.content_scale_size = target
+	var v: = get_viewport_rect().size
+	W = v.x
+	H = v.y
+	portrait_layout = W < H * 1.1
+	render()
+
+func load_save() -> void :
+	if not FileAccess.file_exists(SAVE): return
+	var d = JSON.parse_string(FileAccess.get_file_as_string(SAVE))
+	if not d is Dictionary: return
+	credits = maxi(0, int(d.get("credits", 1500)))
+	packs = int(d.get("packs", 0))
+	owned = d.get("owned", {})
+	pending = d.get("pending", [])
+	revealed = clampi(int(d.get("revealed", 0)), 0, pending.size())
+	audio_enabled = bool(d.get("audio", true))
+
+func save_game() -> void :
+	var f: = FileAccess.open(SAVE, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled}))
+
+func tex(n: String) -> Texture2D:
+	if not cache.has(n): cache[n] = load(ASSET + n + ".png")
+	return cache[n]
+
+func box(parent: Control, x: float, y: float, w: float, h: float) -> Control:
+	var c: = Control.new()
+	parent.add_child(c)
+	c.position = Vector2(x, y)
+	c.size = Vector2(w, h)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return c
+
+func pic(parent: Control, n: String, r: Rect2, cover: bool = false) -> TextureRect:
+	var p: = TextureRect.new()
+	p.texture = tex(n)
+	p.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	p.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED if cover else TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(p)
+	p.position = r.position
+	p.size = r.size
+	return p
+
+func text_at(parent: Control, s: String, r: Rect2, font_size: int, tint: Color = Color.WHITE, center: bool = false) -> Label:
+	var l: = Label.new()
+	l.text = s
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", tint)
+	l.add_theme_color_override("font_shadow_color", Color("08090e"))
+	l.add_theme_constant_override("shadow_offset_x", 1)
+	l.add_theme_constant_override("shadow_offset_y", 2)
+	if center: l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(l)
+	l.position = r.position
+	l.size = r.size
+	return l
+
+func button(parent: Control, s: String, r: Rect2, action: Callable, main: bool = false) -> Button:
+	var b: = Button.new()
+	b.text = s
+	b.add_theme_font_size_override("font_size", 22 if main else 17)
+	for mode in ["normal", "hover", "pressed", "focus", "disabled"]:
+		var st: = StyleBoxFlat.new()
+		st.bg_color = Color("6e131a") if main else Color("141d2a")
+		if mode == "hover" or mode == "focus": st.bg_color = Color("a92730") if main else Color("263d55")
+		if mode == "disabled": st.bg_color = Color("20242a")
+		st.border_color = Color("f45a62") if main else Color("63768c")
+		st.set_border_width_all(2)
+		st.set_corner_radius_all(3)
+		b.add_theme_stylebox_override(mode, st)
+	parent.add_child(b)
+	b.position = r.position
+	b.size = r.size
+	b.pressed.connect(action)
+	return b
+
+func find_record(id: String) -> Dictionary:
+	for r in records:
+		if r.id == id: return r
+	return {}
+
+func finish_roll() -> int:
+	var roll: = rng.randf()
+	if roll < 0.025: return 3
+	if roll < 0.125: return 2
+	if roll < 0.375: return 1
+	return 0
+
+func render() -> void :
+	shown_face = false
+	primary = null
+	if is_instance_valid(ui):
+		remove_child(ui)
+		ui.queue_free()
+	ui = Control.new()
+	add_child(ui)
+	ui.size = Vector2(W, H)
+	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage = pic(ui, "vault", Rect2(0, 0, W, H), true)
+	stage.modulate = Color(0.8, 0.8, 0.85) if state == "archive" else Color.WHITE
+	var head: = 100.0 if portrait_layout else 83.0
+	var logo_w: = minf(320.0, W * 0.42)
+	pic(ui, "logo", Rect2(18, 12, logo_w, head - 20))
+	money = text_at(ui, "%d  CR   |   %d / %d" % [credits, owned.size(), records.size()], Rect2(W - logo_w - 20, 16, logo_w, 42), 20, Color("e8c082"), true)
+	var tabw: = minf(145.0, (W - 32) / 3.0)
+	button(ui, "ARCHIVE", Rect2(W - tabw - 16, head, tabw, 42), _archive)
+	button(ui, "PACKS", Rect2(W - 2 * tabw - 24, head, tabw, 42), _shop)
+	button(ui, "SOUND: " + ("ON" if audio_enabled else "OFF"), Rect2(16, head, tabw, 42), toggle_audio)
+	match state:
+		"shop": draw_shop(head + 58)
+		"reveal": draw_reveal(head + 58)
+		"results": draw_results(head + 58)
+		"archive": draw_archive(head + 58)
+	if is_instance_valid(primary): primary.grab_focus()
+
+func draw_shop(top: float) -> void :
+	text_at(ui, "EVIDENCE SERIES  /  01", Rect2(0, top, W, 38), 24, Color("d5dce8"), true)
+	var ph: = maxf(120.0, H - top - 168)
+	hero = pic(ui, "pack", Rect2(W / 2 - ph * 0.4, top + 38, ph * 0.8, ph - 42))
+	hero.pivot_offset = hero.size / 2
+	var hover: = hero.create_tween().set_loops()
+	hover.tween_property(hero, "position:y", hero.position.y - 7.0, 1.8).set_trans(Tween.TRANS_SINE)
+	hover.tween_property(hero, "position:y", hero.position.y, 1.8).set_trans(Tween.TRANS_SINE)
+	var y: = H - 106
+	primary = button(ui, "OPEN PACK   /   250 CR", Rect2(W / 2 - minf(220, W * 0.43), y, minf(440, W * 0.86), 54), open_pack, true)
+	primary.disabled = credits < COST or records.is_empty()
+	text_at(ui, "5 records  •  Cosmetic foil odds: 62.5% / 25% / 10% / 2.5%", Rect2(0, H - 46, W, 28), 14, Color("c9d0db"), true)
+	if credits < COST:
+		button(ui, "CLAIM 1000 DEMO CREDITS", Rect2(W / 2 - 165, y - 47, 330, 40), claim)
+
+func claim() -> void :
+	if credits >= COST: return
+	credits += 1000
+	save_game()
+	render()
+
+func open_pack() -> void :
+	if busy or state != "shop" or credits < COST or records.is_empty(): return
+	busy = true
+	credits -= COST
+	packs += 1
+	pending.clear()
+	revealed = 0
+	for i in range(5):
+		var rec: Dictionary = records[rng.randi_range(0, records.size() - 1)]
+		var f: int = finish_roll()
+		pending.append({"id": rec.id, "finish": f})
+	save_game()
+	money.text = "%d  CR   |   %d / %d" % [credits, owned.size(), records.size()]
+	primary.disabled = true
+
+	var pos: = hero.position
+	var sz: = hero.size
+	var pack_tex: = tex("pack")
+	var ratio: = float(pack_tex.get_width()) / float(pack_tex.get_height())
+	var real_h: = minf(sz.y, sz.x / ratio)
+	var real_w: = real_h * ratio
+	var real_pos: = pos + (sz - Vector2(real_w, real_h)) / 2.0
+	var focus: = text_at(ui, "VERIFYING SEAL", Rect2(0, H - 57, W, 35), 20, Color("e8c082"), true)
+	play_sound(1)
+	var t: = create_tween().set_parallel(true)
+	t.tween_property(stage, "modulate", Color(0.56, 0.64, 0.78), 0.55)
+	t.tween_property(hero, "scale", Vector2(1.12, 1.12), 0.55).set_trans(Tween.TRANS_SINE)
+	await t.finished
+	focus.text = "SEAL UNDER TENSION"
+	play_sound(2)
+	var tension: = create_tween()
+	for angle in [-0.028, 0.035, -0.048, 0.04, 0.0]:
+		tension.tween_property(hero, "rotation", angle, 0.105)
+	await tension.finished
+	hero.hide()
+	var body: = pic(ui, "pack_body", Rect2(real_pos.x, real_pos.y + real_h * 0.13, real_w, real_h * 0.87))
+	var seal: = pic(ui, "pack_seal", Rect2(real_pos.x, real_pos.y, real_w, real_h * 0.13))
+	body.pivot_offset = body.size / 2
+	seal.pivot_offset = seal.size / 2
+	focus.text = "SEAL BROKEN"
+	play_sound(0)
+	var tear: = create_tween().set_parallel(true)
+	tear.tween_property(seal, "position", seal.position + Vector2(real_w * 0.65, - real_h * 0.5), 0.48).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tear.tween_property(seal, "rotation", 0.65, 0.48)
+	tear.tween_property(seal, "modulate:a", 0.0, 0.48)
+	tear.tween_property(body, "position:y", body.position.y + real_h * 0.34, 0.62).set_trans(Tween.TRANS_CUBIC)
+	tear.tween_property(body, "rotation", -0.19, 0.62)
+	tear.tween_property(body, "modulate:a", 0.0, 0.62)
+	tear.tween_property(stage, "modulate", Color(1.3, 1.12, 0.95), 0.2)
+	await tear.finished
+	state = "reveal"
+	busy = false
+	_resize()
+	play_sound(1)
+
+func draw_reveal(top: float) -> void :
+	text_at(ui, "RECORD %d OF %d" % [mini(revealed + 1, pending.size()), pending.size()], Rect2(0, top, W, 40), 24, Color("e8c082"), true)
+	var i: = mini(revealed, pending.size() - 1)
+	if i < 0: return
+	var ch: = maxf(90, H - top - 215)
+	var cw: = ch * 0.74
+
+	var rail_w: = minf(W * 0.115, cw * 0.62)
+	var rail_h: = rail_w / 0.74
+	for j in range(pending.size()):
+		if j == i: continue
+		var side: float = -1.0 if j < i else 1.0
+		var order: int = absi(j - i) - 1
+		var x: float = W / 2 - cw / 2 - rail_w - 18 - order * (rail_w * 0.48) if side < 0 else W / 2 + cw / 2 + 18 + order * (rail_w * 0.48)
+		var y: float = top + 75 + order * 17
+		if portrait_layout:
+			rail_w = minf(W * 0.14, 65)
+			rail_h = rail_w / 0.74
+			x = (W - 5 * rail_w - 4 * 7) / 2 + j * (rail_w + 7)
+			y = top + 42
+		var item: Dictionary = pending[j]
+		var sc: = pic(ui, item.id if j < revealed else "back", Rect2(x, y, rail_w, rail_h))
+		if j < revealed and int(item.finish) > 0: pic(sc, "finish%d" % int(item.finish), Rect2(Vector2.ZERO, sc.size))
+		sc.modulate = Color(0.8, 0.8, 0.84) if j < revealed else Color(0.55, 0.55, 0.6)
+		sc.pivot_offset = sc.size / 2
+		var deal: = sc.create_tween()
+		deal.tween_interval(float(j) * 0.065)
+		deal.tween_property(sc, "position:y", y, 0.32).from(y + 25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if portrait_layout:
+		ch = maxf(80.0, ch - rail_h - 12)
+		cw = ch * 0.74
+
+	hero = pic(ui, "back", Rect2(W / 2 - cw / 2, top + 43 + (rail_h + 12 if portrait_layout else 0.0), cw, ch))
+	hero.pivot_offset = hero.size / 2
+	primary = button(ui, "REVEAL RECORD", Rect2(W / 2 - minf(175, W * 0.34), H - 113, minf(350, W * 0.68), 54), reveal_one, true)
+	button(ui, "REVEAL ALL", Rect2(W / 2 - minf(100, W * 0.25), H - 49, minf(200, W * 0.5), 38), reveal_all)
+
+func grant_one() -> void :
+	if revealed >= pending.size(): return
+	var d: Dictionary = pending[revealed]
+	var id: String = d.id
+	var entry: Dictionary = owned.get(id, {"count": 0, "finishes": []})
+	entry.count = int(entry.count) + 1
+	if not entry.finishes.has(int(d.finish)): entry.finishes.append(int(d.finish))
+	owned[id] = entry
+	revealed += 1
+	if is_instance_valid(money):
+		money.text = "%d  CR   |   %d / %d" % [credits, owned.size(), records.size()]
+	save_game()
+
+func reveal_one() -> void :
+	if busy or state != "reveal" or revealed >= pending.size(): return
+	busy = true
+	primary.disabled = true
+	var d: Dictionary = pending[revealed]
+	var f: = int(d.finish)
+	var cue: = text_at(ui, "CHECKING RECORD", Rect2(0, H - 151, W, 30), 20, Color("d5dce8"), true)
+	var t: = create_tween().set_parallel(true)
+	t.tween_property(hero, "scale", Vector2(1.08, 1.08), 0.36).set_trans(Tween.TRANS_SINE)
+	t.tween_property(stage, "modulate", Color(0.48, 0.51, 0.6), 0.36)
+	play_sound(1)
+	await t.finished
+	if f > 0:
+		var stage_names: = ["vault", "stage_blue", "stage_gold", "stage_crimson"]
+		stage_fx = pic(ui, stage_names[f], Rect2(0, 0, W, H), true)
+		ui.move_child(stage_fx, 1)
+		stage_fx.modulate.a = 0.0
+		var stage_fade: = create_tween()
+		stage_fade.tween_property(stage_fx, "modulate:a", 1.0, 0.65)
+		cue.text = "SPECIAL FINISH DETECTED"
+		cue.modulate = COLORS[f]
+		play_sound(2)
+		var hold: = create_tween().set_parallel(true)
+		hold.tween_property(hero, "rotation", 0.06, 0.28).set_trans(Tween.TRANS_SINE)
+		hold.tween_property(stage, "modulate", COLORS[f].darkened(0.3), 0.4)
+		await hold.finished
+		var pulse: = create_tween().set_parallel(true)
+		pulse.tween_property(hero, "scale", Vector2(1.16, 1.16), 0.48).set_trans(Tween.TRANS_SINE)
+		pulse.tween_property(stage_fx, "modulate", Color(1.18, 1.18, 1.18, 1), 0.48)
+		await pulse.finished
+		await get_tree().create_timer(0.3 + f * 0.27).timeout
+	var flip: = create_tween().set_parallel(true)
+	flip.tween_property(hero, "scale:x", 0.025, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	flip.tween_property(hero, "rotation", 0.0, 0.28)
+	await flip.finished
+	hero.texture = tex(d.id)
+	if f > 0 and is_instance_valid(stage_fx):
+		var light_pulse: = create_tween()
+		light_pulse.tween_property(stage_fx, "modulate", Color(1.65, 1.65, 1.65, 1), 0.12)
+		light_pulse.tween_property(stage_fx, "modulate", Color.WHITE, 0.7).set_trans(Tween.TRANS_SINE)
+	if f > 0: pic(hero, "finish%d" % f, Rect2(Vector2.ZERO, hero.size))
+	cue.text = FINISHES[f]
+	cue.modulate = COLORS[f]
+	grant_one()
+	shown_face = true
+	play_sound(f + 1)
+	var t2: = create_tween().set_parallel(true)
+	t2.tween_property(hero, "scale:x", 1.12 if f > 0 else 1.0, 0.42).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	t2.tween_property(stage, "modulate", COLORS[f].lightened(0.35), 0.24)
+	await t2.finished
+	var settle: = create_tween().set_parallel(true)
+	settle.tween_property(hero, "scale", Vector2.ONE, 0.42).set_trans(Tween.TRANS_SINE)
+	settle.tween_property(stage, "modulate", Color.WHITE, 0.65)
+	await settle.finished
+	busy = false
+	primary.disabled = false
+	primary.text = "VIEW PACK" if revealed == pending.size() else "NEXT RECORD"
+	primary.pressed.disconnect(reveal_one)
+	primary.pressed.connect(_next_record)
+
+func _next_record() -> void :
+	if busy: return
+	shown_face = false
+	if revealed == pending.size(): state = "results"
+	_resize()
+
+func reveal_all() -> void :
+	if busy or state != "reveal": return
+	shown_face = false
+	while revealed < pending.size(): grant_one()
+	state = "results"
+	render()
+
+func draw_results(top: float) -> void :
+	text_at(ui, "PACK COMPLETE", Rect2(0, top, W, 38), 27, Color("e8c082"), true)
+	var cols: = 2 if portrait_layout else 5
+	var rows: = ceili(5.0 / cols)
+	var cw: = minf((W - 32) / cols - 12, ((H - top - 135) / rows - 35) * 0.74)
+	var ch: = cw / 0.74
+	for i in range(pending.size()):
+		var d: Dictionary = pending[i]
+		var row: = floori(float(i) / float(cols))
+		var col: int = i % cols
+		var x: float = W / 2 - cols * (cw + 12) / 2 + col * (cw + 12)
+		var y: = top + 43 + float(row) * (ch + 35)
+		var face: = pic(ui, d.id, Rect2(x, y, cw, ch))
+		if int(d.finish) > 0: pic(face, "finish%d" % int(d.finish), Rect2(Vector2.ZERO, face.size))
+		button(ui, FINISHES[int(d.finish)], Rect2(x, y + ch, cw, 32), _show_detail.bind(d.id))
+	primary = button(ui, "FILE RECORDS  /  CONTINUE", Rect2(W / 2 - minf(220, W * 0.44), H - 65, minf(440, W * 0.88), 50), finish_pack, true)
+
+func finish_pack() -> void :
+	if busy: return
+	pending.clear()
+	revealed = 0
+	state = "shop"
+	save_game()
+	render()
+
+func _shop() -> void :
+	if busy: return
+	if not pending.is_empty():
+		state = "results" if revealed == pending.size() else "reveal"
+	else: state = "shop"
+	render()
+
+func _archive() -> void :
+	if busy: return
+	state = "archive"
+	render()
+
+func draw_archive(top: float) -> void :
+	text_at(ui, "ARCHIVE  /  %d OF %d RECORDS  •  %d PACKS" % [owned.size(), records.size(), packs], Rect2(0, top, W, 42), 22, Color("e8c082"), true)
+	var scroll: = ScrollContainer.new()
+	ui.add_child(scroll)
+	scroll.position = Vector2(18, top + 50)
+	scroll.size = Vector2(W - 36, H - top - 64)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var grid: = GridContainer.new()
+	grid.columns = 2 if portrait_layout else 6
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 12)
+	scroll.add_child(grid)
+	var cw: = (W - 56 - (grid.columns - 1) * 12) / grid.columns
+	for r in records:
+		var vb: = VBoxContainer.new()
+		vb.custom_minimum_size = Vector2(cw, cw / 0.74 + 40)
+		grid.add_child(vb)
+		var b: = TextureButton.new()
+		var is_owned: = owned.has(r.id)
+		b.texture_normal = tex(r.id if is_owned else "back")
+		b.ignore_texture_size = true
+		b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+		b.custom_minimum_size = Vector2(cw, cw / 0.74)
+		b.disabled = not is_owned
+		if not is_owned: b.modulate = Color(0.45, 0.45, 0.5)
+		vb.add_child(b)
+		b.pressed.connect(_show_detail.bind(r.id))
+		var l: = Label.new()
+		l.text = ("×%d  /  %s" % [int(owned[r.id].count), r.case]) if is_owned else "UNFILED  /  " + r.id
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		vb.add_child(l)
+
+func _show_detail(id: String) -> void :
+	if busy: return
+	var r: Dictionary = find_record(id)
+	if r.is_empty(): return
+	var shade: = ColorRect.new()
+	shade.color = Color(0.02, 0.03, 0.05, 0.95)
+	ui.add_child(shade)
+	shade.size = Vector2(W, H)
+	shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	var cw: = minf(W * 0.33, H * 0.48)
+	var ch: = cw / 0.74
+	if portrait_layout:
+		cw = minf(W * 0.48, H * 0.3)
+		ch = cw / 0.74
+	pic(shade, r.id, Rect2((W - cw) / 2 if portrait_layout else W * 0.06, 44, cw, ch))
+	var tx: = 28.0 if portrait_layout else W * 0.43
+	var ty: = ch + 65 if portrait_layout else 80.0
+	var tw: = W - tx - 30
+	text_at(shade, r.case.to_upper(), Rect2(tx, ty, tw, 42), 28, Color("e8c082"))
+	text_at(shade, r.year + "  /  " + r.loc, Rect2(tx, ty + 46, tw, 34), 20)
+	var desc: = text_at(shade, r.description, Rect2(tx, ty + 85, tw, 140), 20, Color("dce4ef"))
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	button(shade, "READ SOURCE", Rect2(tx, H - 125, minf(tw, 300), 50), func(): OS.shell_open(r.url))
+	var close: = button(shade, "CLOSE", Rect2(tx, H - 62, minf(tw, 300), 48), func(): shade.queue_free(), true)
+	close.grab_focus()
+
+func toggle_audio() -> void :
+	if busy: return
+	audio_enabled = not audio_enabled
+	save_game()
+	render()
+
+func play_sound(n: int) -> void :
+	if not audio_enabled: return
+	var path: = ASSET + "cue%d.wav" % mini(n, 4)
+	if ResourceLoader.exists(path):
+		snd.stream = load(path)
+		snd.play()
+
+func _unhandled_input(event: InputEvent) -> void :
+	if event.is_action_pressed("ui_cancel"):
+		if not busy: _shop()
+		get_viewport().set_input_as_handled()
+	if event is InputEventJoypadButton and event.pressed:
+		if event.button_index == JOY_BUTTON_X:
+			if state == "reveal": reveal_all()
+		elif event.button_index == JOY_BUTTON_Y:
+			_archive()

@@ -1,0 +1,36 @@
+GDRE Tools v2.7.4
+Ubuntu 26.04.1 LTS 26.04, headless
+Opening file: ~/work/Balls-Out/Balls-Out/export/index.pck
+Loaded 52 imported files
+Detected Engine Version: 4.7.2
+Detected Bytecode Revision: 4.5.0-stable (ebc36a7)
+Successfully loaded PCK!
+Version: 4.7.2
+Verified 108 files, no errors detected!
+Extracted 108 files, no errors detected!
+Saved project config.
+
+
+********************************EXPORT REPORT********************************
+
+Totals:                                 
+Decompiled scripts:                     1
+Scripts not decompiled:                 0
+Imported resources for export session:  52
+Successfully converted:                 52
+Lossy:                                  5
+Rewrote metadata:                       50
+Non-importable conversions:             0
+Not converted:                          0
+Failed conversions:                     0
+-------------
+
+
+
+------------------------------------------------------------------------------------
+
+Use Godot editor version 4.7.2 to edit the project.
+
+*******************************************************************************
+
+Recovery finished in 00m04s
