@@ -1,52 +1,72 @@
-import functools, http.server, sys, threading, pathlib, json, time
+import functools, http.server, sys, threading, pathlib, json
 from playwright.sync_api import sync_playwright
 out=pathlib.Path("browser-qa")
 out.mkdir(exist_ok=True)
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def end_headers(self):
-        self.send_header("Cross-Origin-Opener-Policy","same-origin")
-        self.send_header("Cross-Origin-Embedder-Policy","require-corp")
-        self.send_header("Cross-Origin-Resource-Policy","same-origin")
-        super().end_headers()
-server=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Handler,directory=sys.argv[1]))
+# Exercise the actual production launcher/service worker without artificial isolation headers.
+server=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(http.server.SimpleHTTPRequestHandler,directory=sys.argv[1]))
 threading.Thread(target=server.serve_forever,daemon=True).start()
 url=f"http://127.0.0.1:{server.server_port}/index.html"
 report=[]
+def snapshot(page):
+    return page.evaluate("window.__caseArchiveQA")
+def wait(page,condition):
+    page.wait_for_function("() => {const q=window.__caseArchiveQA; return !!q && ("+condition+")}",timeout=90000)
+    return snapshot(page)
+def click(page,key):
+    q=snapshot(page)
+    target=q["targets"][key]
+    c=page.locator("canvas").bounding_box()
+    assert c and q["width"]>0 and q["height"]>0
+    page.mouse.click(c["x"]+target["x"]*c["width"]/q["width"],c["y"]+target["y"]*c["height"]/q["height"])
+def run(browser,name,w,h,mobile):
+    context=browser.new_context(viewport={"width":w,"height":h},has_touch=mobile,is_mobile=mobile,device_scale_factor=1)
+    page=context.new_page()
+    messages=[]
+    page.on("console",lambda m: messages.append({"type":m.type,"text":m.text}))
+    page.on("pageerror",lambda e: messages.append({"type":"pageerror","text":str(e)}))
+    try:
+        page.goto(url,wait_until="domcontentloaded",timeout=60000)
+        initial=wait(page,"q.version === '1.0' && q.state === 'shop' && q.credits === 1500")
+        assert initial["portrait"]==mobile,(name,initial)
+        assert page.evaluate("crossOriginIsolated"),"Production isolation failed"
+        page.screenshot(path=str(out/f"{name}-shop.png"))
+        click(page,"primary")
+        pack=wait(page,"q.state === 'reveal' && q.pending === 5 && q.credits === 1250 && q.packs === 1")
+        page.screenshot(path=str(out/f"{name}-pack.png"))
+        click(page,"primary")
+        wait(page,"q.state === 'reveal' && q.revealed === 1 && q.owned === 1 && q.shown_face")
+        page.screenshot(path=str(out/f"{name}-reveal.png"))
+        click(page,"primary")
+        wait(page,"q.state === 'reveal' && !q.shown_face && q.revealed === 1")
+        click(page,"RevealAll")
+        result=wait(page,"q.state === 'results' && q.revealed === 5 && q.owned === 5 && q.credits === 1250")
+        page.wait_for_timeout(600)
+        page.screenshot(path=str(out/f"{name}-results.png"))
+        page.reload(wait_until="domcontentloaded")
+        restored=wait(page,"q.state === 'results' && q.pending === 5 && q.revealed === 5 && q.owned === 5 && q.credits === 1250")
+        click(page,"primary")
+        wait(page,"q.state === 'shop' && q.pending === 0 && q.owned === 5 && q.credits === 1250")
+        page.reload(wait_until="domcontentloaded")
+        wait(page,"q.state === 'shop' && q.pending === 0 && q.owned === 5 && q.credits === 1250")
+        errors=[m for m in messages if m["type"]=="pageerror" or "SCRIPT ERROR" in m["text"] or "Parse Error" in m["text"]]
+        if errors: raise RuntimeError(str(errors))
+        report.append({"viewport":name,"status":"passed","initial":initial,"result":result,"restored":restored,"messages":messages})
+        print("PASS:",name,"production launcher, purchase, individual reveal, reveal all, results, two reloads",flush=True)
+    finally:
+        context.close()
 with sync_playwright() as p:
     browser=p.chromium.launch(args=["--use-angle=swiftshader","--enable-unsafe-swiftshader","--autoplay-policy=no-user-gesture-required"])
     for name,w,h,mobile in [("desktop",1280,720,False),("portrait",390,844,True)]:
-        context=browser.new_context(viewport={"width":w,"height":h},has_touch=mobile,is_mobile=mobile,device_scale_factor=1)
-        page=context.new_page()
-        messages=[]
-        page.on("console",lambda m: messages.append({"type":m.type,"text":m.text}))
-        page.on("pageerror",lambda e: messages.append({"type":"pageerror","text":str(e)}))
-        page.goto(url,wait_until="domcontentloaded",timeout=60000)
-        page.wait_for_function("crossOriginIsolated === true")
-        page.wait_for_function("""() => {const c=document.querySelector('canvas'); const s=document.querySelector('#status');return c && c.width>100 && c.height>100 && (!s || getComputedStyle(s).display==='none')}""",timeout=90000)
-        page.wait_for_timeout(2500)
-        page.screenshot(path=str(out/f"{name}-shop.png"))
-        # Native primary action is centered, 79 logical pixels above the bottom.
-        canvas=page.locator("canvas").bounding_box()
-        if not canvas: raise RuntimeError("Game canvas missing")
-        scale=canvas["width"]/(640 if mobile else 1280)
-        x=canvas["x"]+canvas["width"]/2
-        y=canvas["y"]+canvas["height"]-79*scale
-        page.mouse.click(x,y)
-        page.wait_for_timeout(5000)
-        page.screenshot(path=str(out/f"{name}-pack.png"))
-        # Complete the pack using Reveal All centered at the bottom.
-        page.mouse.click(x,canvas["y"]+canvas["height"]-30*scale)
-        page.wait_for_timeout(1200)
-        page.screenshot(path=str(out/f"{name}-results.png"))
-        page.reload(wait_until="domcontentloaded")
-        page.wait_for_function("""() => {const c=document.querySelector('canvas');const s=document.querySelector('#status');return c&&c.width>100&&(!s||getComputedStyle(s).display==='none')}""",timeout=90000)
-        page.wait_for_timeout(1500)
-        page.screenshot(path=str(out/f"{name}-reload.png"))
-        report.append({"viewport":name,"canvas":canvas,"messages":messages})
-        errors=[m for m in messages if m["type"]=="pageerror" or "SCRIPT ERROR" in m["text"] or "Parse Error" in m["text"]]
-        if errors: raise RuntimeError(str(errors))
-        context.close()
+        run(browser,name,w,h,mobile)
     browser.close()
+    # Linux WebKit is a useful engine check, not a substitute for actual iOS Safari.
+    try:
+        webkit=p.webkit.launch()
+        run(webkit,"webkit-portrait",390,844,True)
+        webkit.close()
+    except Exception as e:
+        report.append({"viewport":"webkit-portrait","status":"not verified","reason":str(e)})
+        print("WEBKIT NOT VERIFIED:",str(e),flush=True)
 (out/"report.json").write_text(json.dumps(report,indent=2))
 server.shutdown()
-print("PASS: browser launches, pack interaction, and reload at desktop and portrait viewports")
+print("PASS: Chromium production browser state assertions",flush=True)
