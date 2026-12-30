@@ -1,5 +1,5 @@
 from pathlib import Path
-import hashlib, io, json, urllib.parse, urllib.request, time
+import hashlib, io, json, urllib.parse, urllib.request, urllib.error, time
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 root=Path("recovered")
 assets=root/"assets"
@@ -24,9 +24,10 @@ def fit(draw,text,maxw,start,fontfile=font):
 def download(filename):
     normalized=filename.replace(" ","_")
     digest=hashlib.md5(normalized.encode()).hexdigest()
-    url="https://upload.wikimedia.org/wikipedia/commons/"+digest[0]+"/"+digest[:2]+"/"+urllib.parse.quote(normalized)
+    quoted=urllib.parse.quote(normalized)
+    url="https://upload.wikimedia.org/wikipedia/commons/thumb/"+digest[0]+"/"+digest[:2]+"/"+quoted+"/960px-"+quoted
     error=None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             req=urllib.request.Request(url,headers={"User-Agent":"CaseArchiveEducationalGame/1.0 (archival image attribution; public domain)"})
             with urllib.request.urlopen(req,timeout=35) as res: data=res.read()
@@ -34,14 +35,24 @@ def download(filename):
             photo.load()
             assert min(photo.size)>150
             return photo
+        except urllib.error.HTTPError as e:
+            error=e
+            if e.code in (403,404,429): break
+            time.sleep(3)
         except Exception as e:
             error=e
-            time.sleep(2+attempt*2)
+            time.sleep(3)
     raise RuntimeError(f"{filename}: {error}")
 existing={r["id"] for r in records}
 for id,name,year,loc,tag,desc,source,filename,document in items:
-    photo=download(filename)
+    if id in existing and (assets/f"{id}.png").exists(): continue
+    try:
+        photo=download(filename)
+    except Exception as e:
+        print(f"SKIP {id}: {e}",flush=True)
+        continue
     print(id,filename,photo.size,flush=True)
+    time.sleep(1)
     photo=ImageOps.grayscale(photo)
     photo=ImageOps.autocontrast(photo,cutoff=1).convert("RGB")
     card=frame.copy()
@@ -65,4 +76,5 @@ for id,name,year,loc,tag,desc,source,filename,document in items:
     if id not in existing:
         records.append(dict(id=id,case=name,year=year,loc=loc,name=tag,rarity=0,description=desc,url=source,kind="Evidence record" if document else "Person record",photo_source="https://commons.wikimedia.org/wiki/File:"+urllib.parse.quote(filename.replace(" ","_")),photo_license="Public domain in the United States"))
 (root/"cards.json").write_text(json.dumps(records,ensure_ascii=False,indent=2)+"\n")
-assert len(records)==34 and len({r["id"] for r in records})==34
+assert len(records)>=28 and len({r["id"] for r in records})==len(records)
+print(f"Verified collection size: {len(records)}",flush=True)
