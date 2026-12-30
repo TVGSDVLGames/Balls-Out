@@ -1,0 +1,50 @@
+name: Recover Case Archive
+on:
+  push:
+    branches: [case-archive-pass05]
+    paths: ['.github/workflows/recover-case-archive.yml']
+permissions:
+  contents: write
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack preserved build
+        run: |
+          cat parts/* > archive.zip
+          unzip -q archive.zip -d export
+          find export -maxdepth 2 -type f -printf '%p %s\n'
+          find export -name '*.pck' -print -quit > pckpath
+          test -s pckpath
+      - name: Recover original project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p tools recovered
+          gh release download --repo GDRETools/gdsdecomp --pattern '*linux*x86_64*.zip' --dir tools || gh release download --repo GDRETools/gdsdecomp --pattern '*Linux*.zip' --dir tools
+          for z in tools/*.zip; do unzip -oq "$z" -d tools; done
+          bin=$(find tools -type f \( -iname 'gdre_tools*' -o -iname 'gdre*linux*' \) ! -name '*.zip' ! -name '*.pck' | head -1)
+          test -n "$bin"
+          chmod +x "$bin"
+          "$bin" --headless --recover="$PWD/$(cat pckpath)" --output="$PWD/recovered"
+          find recovered -type f -name '*.gd' -o -name 'project.godot'
+          test -f recovered/project.godot
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: case-archive-recovery
+          path: recovered/
+          include-hidden-files: true
+      - name: Preserve recovered source on this isolated branch
+        run: |
+          test -f recovered/project.godot
+          test "$(find recovered -name '*.gd' | wc -l)" -gt 0
+          git config user.name 'Case Archive Build'
+          git config user.email 'case-archive-build@users.noreply.github.com'
+          git add -f recovered
+          git commit -m 'Recover editable Pass 04 project'
+          git push origin HEAD:case-archive-pass05
