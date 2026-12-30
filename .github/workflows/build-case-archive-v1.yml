@@ -1,0 +1,259 @@
+name: Build Case Archive 1.0
+on:
+  push:
+    branches: [case-archive-v1]
+    paths: ['.github/workflows/build-case-archive-v1.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact Godot engine
+        run: |
+          mkdir -p /tmp/godot
+          gh release download 4.7.2-stable --repo godotengine/godot-builds --pattern Godot_v4.7.2-stable_linux.x86_64.zip --dir /tmp/godot
+          unzip -q /tmp/godot/*.zip -d /tmp/godot
+          chmod +x /tmp/godot/Godot_v4.7.2-stable_linux.x86_64
+          /tmp/godot/Godot_v4.7.2-stable_linux.x86_64 --version
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Import and validate native project
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT=/tmp/godot/Godot_v4.7.2-stable_linux.x86_64
+          rm -rf recovered/.godot
+          "$GODOT" --headless --path recovered --editor --import 2>&1 | tee /tmp/import.log
+          if grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/import.log; then exit 1; fi
+          cat > recovered/qa_v1.gd <<'EOF'
+          extends SceneTree
+          func _initialize() -> void:
+              call_deferred("run")
+          func check(condition: bool, message: String) -> bool:
+              if not condition:
+                  push_error(message)
+                  quit(1)
+              return condition
+          func run() -> void:
+              var game = load("res://main.tscn").instantiate()
+              root.add_child(game)
+              await process_frame
+              if not check(game.records.size() == 50, "Release target requires 50 records"): return
+              for theme in range(3):
+                  for base in ["pack", "pack_body", "pack_seal"]:
+                      if not check(game.tex(game.pack_art(base, theme)) != null, "Missing pack texture"): return
+              for record in game.records:
+                  if not check(game.tex(record.id) != null, "Missing texture " + record.id): return
+              if not check(game.pack_pool(0).size() == game.records.size(), "All theme failed"): return
+              if not check(game.pack_pool(1).size() + game.pack_pool(2).size() == game.records.size(), "Theme partition failed"): return
+              game.change_theme(1)
+              var before: int = game.credits
+              await game.open_pack()
+              if not check(game.pending.size() == 5 and game.credits == before - 250, "Pack purchase failed"): return
+              for record in game.pending:
+                  if not check(game.find_record(record.id).kind != "Person record", "Theme selection failed"): return
+              if not check(game.pending.map(func(d): return d.id).size() == 5, "Pack size failed"): return
+              var cases: Array = []
+              for i in range(5):
+                  cases.append(game.records[game.records.size() - 5 + i].id)
+              for i in range(5):
+                  game.pending[i] = {"id":cases[i], "finish":i % 4}
+              game.choose_card(4)
+              await game.reveal_one()
+              if not check(game.revealed == 1 and game.owned.has(cases[4]), "Nonsequential reveal failed"): return
+              game._next_record()
+              await process_frame
+              for i in range(1, 5):
+                  await game.reveal_one()
+                  if not check(game.revealed == i + 1 and game.owned.has(game.pending[i].id), "Reveal failed at " + str(i)): return
+                  game._next_record()
+                  await process_frame
+              if not check(game.state == "results", "Missing results"): return
+              game.finish_pack()
+              if not check(game.state == "shop" and game.pending.is_empty(), "Finish pack failed"): return
+              game._archive()
+              await process_frame
+              if not check(game.state == "archive", "Archive failed"): return
+              game.owned["001"] = {"count": 5, "finishes": [0, 2, 3]}
+              var expected: int = game.exchangeable_count()
+              if not check(expected >= 2, "Duplicate calculation failed"): return
+              before = game.credits
+              game.exchange_duplicates()
+              if not check(game.owned["001"].count == 3 and game.exchangeable_count() == 0 and game.credits == before + expected * 50, "Exchange failed"): return
+              before = game.credits
+              var milestone: int = game.available_milestones()
+              game.claim_milestones()
+              if not check(milestone > 0 and game.credits == before + 250 * milestone and game.available_milestones() == 0, "Milestone failed"): return
+              for i in range(4):
+                  game.cycle_archive_filter()
+                  await process_frame
+              if not check(game.archive_filter == 0, "Filter failed"): return
+              game.update_search("Dillinger")
+              if not check(game.archive_matches(game.find_record("030")) and not game.archive_matches(game.find_record("029")), "Search failed"): return
+              game.update_search("")
+              var previous_credits: int = game.credits
+              if not check(game.redeem_record("030", 0), "Base redemption failed"): return
+              if not check(game.has_finish("030", 0) and game.credits == previous_credits - 300, "Redemption balance failed"): return
+              if not check(not game.redeem_record("030", 0) and game.credits == previous_credits - 300, "Duplicate redemption accepted"): return
+              game.credits = 0
+              if not check(not game.redeem_record("030", 3), "Insufficient credit redemption accepted"): return
+              game.credits = 1000
+              if not check(game.redeem_record("030", 3) and game.credits == 0 and game.has_finish("030", 3), "Crimson redemption failed"): return
+              game.close_detail()
+              game.credits = previous_credits - 300
+              game.save_game()
+              game.load_save()
+              if not check(game.redeemed_count == 2 and game.has_finish("030", 0) and game.has_finish("030", 3), "Redemption persistence failed"): return
+              for record in game.pack_pool(1):
+                  game.owned[record.id] = {"count": 1, "finishes": [0]}
+              before = game.credits
+              var set_reward: int = game.set_reward_available()
+              game.claim_set_rewards()
+              if not check(set_reward >= 500 and game.credits == before + set_reward and game.claimed_sets.has(1), "Set reward failed"): return
+              if not check(game.set_reward_available() == 0, "Duplicate set reward"): return
+              for record in game.records:
+                  game.owned[record.id] = {"count": 4, "finishes": [0, 1, 2, 3]}
+              if not check(game.foil_count() == 200, "Full collection count failed"): return
+              var final_reward: int = game.set_reward_available()
+              before = game.credits
+              game.claim_set_rewards()
+              if not check(final_reward >= 2500 and game.claimed_full and game.credits == before + final_reward, "Full reward failed"): return
+              if not check(is_instance_valid(game.detail_modal), "Completion presentation missing"): return
+              game.close_detail()
+              game.save_game()
+              game.load_save()
+              if not check(game.claimed_full and game.set_reward_available() == 0, "Completion persistence failed"): return
+              if not check(game.claimed_sets.has(1) and game.set_reward_available() == 0, "Set reward persistence failed"): return
+              if not check(game.claimed_milestones == milestone and game.exchange_total == expected, "Save persistence failed"): return
+              print("PASS: ", game.records.size(), " textures, purchase, 5 individual reveals, 4 finishes, results, archive, exchange, milestones, filters, persistence, themes, selection, search, set rewards, artwork, 200 finishes, completion, redemption, completion presentation")
+              game.close_detail()
+              game.update_search("")
+              game.archive_filter = 0
+              game.render()
+              if not check(game.archive_grid.get_child_count() == 12, "Archive page limit failed"): return
+              game.change_archive_page(4)
+              if not check(game.archive_grid.get_child_count() == 2, "Final page failed"): return
+              game.update_search("Dillinger")
+              if not check(game.archive_page == 0 and game.archive_grid.get_child_count() == 1, "Paged search failed"): return
+              game._show_detail("030", 3)
+              if not check(game.modal_focus.size() > 0 and game.prior_focus != null, "Modal focus failed"): return
+              game.close_detail()
+              if not check(game.modal_focus.is_empty(), "Modal focus restoration failed"): return
+              game.credits = 1234
+              game.save_game()
+              if not check(not game.save_failed, "Save write failed"): return
+              game.credits = 4321
+              game.save_game()
+              var corrupt := FileAccess.open(game.SAVE, FileAccess.WRITE)
+              corrupt.store_string("{broken")
+              corrupt.close()
+              game.load_save()
+              if not check(game.recovered_save and game.credits == 1234 and game.claimed_full, "Backup recovery failed"): return
+              game.save_game()
+              game.load_save()
+              if not check(not game.recovered_save and game.credits == 1234, "Recovered save rewrite failed"): return
+              root.size = Vector2i(390, 844)
+              await process_frame
+              game._resize()
+              game._archive()
+              game._show_detail("030", 3)
+              if not check(game.portrait_layout and game.detail_modal.size.x == game.W, "Portrait detail failed"): return
+              game.close_detail()
+              game._shop()
+              game.credits = 1500
+              game.render()
+              if not check(game.hero.position.x >= 0 and game.hero.position.x + game.hero.size.x <= game.W, "Portrait pack clipping"): return
+              game.close_detail()
+              print("PASS: pagination, modal focus, atomic save, corrupt-save recovery, portrait detail")
+              game.queue_free()
+              await process_frame
+              await process_frame
+              quit()
+          EOF
+          export XDG_DATA_HOME=/tmp/case-archive-test-save
+          timeout 120 "$GODOT" --verbose --headless --path recovered --script res://qa_v1.gd 2>&1 | tee /tmp/qa.log
+          grep -F 'textures, purchase, 5 individual reveals, 4 finishes, results, archive' /tmp/qa.log
+          grep -F 'PASS: pagination, modal focus, atomic save, corrupt-save recovery, portrait detail' /tmp/qa.log
+          if grep -E 'Parse Error|SCRIPT ERROR|Failed to load script' /tmp/qa.log; then exit 1; fi
+          rm -f recovered/qa_v1.gd recovered/qa_v1.gd.uid
+      - name: Rebuild resource pack using original WASM runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT=/tmp/godot/Godot_v4.7.2-stable_linux.x86_64
+          cat parts/* > archive.zip
+          unzip -q archive.zip -d export
+          cat > recovered/export_presets.cfg <<'EOF'
+          [preset.0]
+          name="Web"
+          platform="Web"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter="*.json"
+          exclude_filter="gdre_export.log"
+          export_path="../export/index.pck"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=1
+          [preset.0.options]
+          variant/extensions_support=false
+          variant/thread_support=true
+          vram_texture_compression/for_desktop=true
+          vram_texture_compression/for_mobile=false
+          EOF
+          rm export/index.pck
+          "$GODOT" --headless --path recovered --export-pack Web "$PWD/export/index.pck" 2>&1 | tee /tmp/export.log
+          test -s export/index.pck
+          if grep -E 'Parse Error|SCRIPT ERROR|Failed to load script|Export failed' /tmp/export.log; then exit 1; fi
+          python - <<'PY'
+          import pathlib,re
+          p=pathlib.Path("export/index.html")
+          t=p.read_text()
+          t,n=re.subn(r'("index\.pck"\s*:\s*)\d+',lambda m:m[1]+str(pathlib.Path("export/index.pck").stat().st_size),t)
+          assert n==1, "Expected index.pck file-size entry"
+          p.write_text(t)
+          PY
+          (cd export && zip -q -r ../archive-v1.zip .)
+          rm -rf parts
+          mkdir parts
+          split -b 1572864 -d -a 2 archive-v1.zip parts/
+          cat parts/* | cmp archive-v1.zip -
+          unzip -tq archive-v1.zip
+      - name: Browser smoke test and capture actual gameplay
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps webkit || echo 'WebKit install unavailable'
+          sh build.sh
+          # build.sh unpacks the previous release; install the newly compiled resource pack and matching config.
+          cp export/index.pck public/index.pck
+          cp export/index.html public/game.html
+          python tools/browser_smoke.py public
+      - name: Save tested source and export on 1.0 branch
+        run: |
+          git config user.name 'Case Archive Build'
+          git config user.email 'case-archive-build@users.noreply.github.com'
+          mkdir -p docs/qa
+          cp browser-qa/desktop-shop.png browser-qa/portrait-results.png browser-qa/report.json docs/qa/
+          git add -A parts recovered/export_presets.cfg docs/qa
+          git commit -m 'Case Archive 1.0 tested native source and web release'
+          git push origin HEAD:case-archive-v1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: case-archive-v1-qa
+          path: |
+            /tmp/qa.log
+            /tmp/import.log
+            /tmp/export.log
+            archive-v1.zip
+            browser-qa/
