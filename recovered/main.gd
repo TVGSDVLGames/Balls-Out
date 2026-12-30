@@ -2,6 +2,20 @@ extends Control
 
 const COST = 250
 const SAVE = "user://case_archive_v2.json"
+const SAVE_BACKUP = "user://case_archive_v2.bak"
+const SAVE_TEMP = "user://case_archive_v2.tmp"
+const BUILD_VERSION = "1.0 RC1"
+var recovered_save: bool = false
+var save_failed: bool = false
+var archive_page: int = 0
+const ARCHIVE_PAGE_SIZE = 12
+var archive_scroll: ScrollContainer
+var archive_page_label: Label
+var archive_prev: Button
+var archive_next: Button
+var modal_focus: Array[Control] = []
+var modal_focus_modes: Array[int] = []
+var prior_focus: Control
 const FINISHES = ["ARCHIVAL", "BLUE FOIL", "GOLD FOIL", "CRIMSON FOIL"]
 const COLORS = [Color("bbc9da"), Color("5d9eff"), Color("ffcc76"), Color("ff6565")]
 const ASSET = "res://assets/"
@@ -79,6 +93,10 @@ func _ready() -> void :
 
 func _resize() -> void :
 	if busy or shown_face: return
+	var restore_detail := is_instance_valid(detail_modal)
+	var restore_completion := restore_detail and bool(detail_modal.get_meta("completion", false))
+	var restore_id := selected_id
+	var restore_finish := detail_finish
 	var win: = get_window()
 	var physical: = win.size
 	var target: = Vector2i(640, 1200) if physical.x < physical.y else Vector2i(1280, 720)
@@ -89,11 +107,30 @@ func _resize() -> void :
 	H = v.y
 	portrait_layout = W < H * 1.1
 	render()
+	if restore_completion: show_completion()
+	elif restore_detail and not restore_id.is_empty(): _show_detail(restore_id, restore_finish)
+
+func read_save(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path): return {}
+	var data = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not data is Dictionary or not data.has("credits") or not data.has("owned"): return {}
+	if not data.owned is Dictionary or not data.get("pending", []) is Array: return {}
+	for id in data.owned:
+		if not data.owned[id] is Dictionary or not data.owned[id].get("finishes", []) is Array: return {}
+	for item in data.get("pending", []):
+		if not item is Dictionary or not item.has("id") or not item.has("finish"): return {}
+		if find_record(str(item.id)).is_empty() or int(item.finish) < 0 or int(item.finish) > 3: return {}
+	if not data.get("claimed_sets", []) is Array: return {}
+	return data
 
 func load_save() -> void :
-	if not FileAccess.file_exists(SAVE): return
-	var d = JSON.parse_string(FileAccess.get_file_as_string(SAVE))
-	if not d is Dictionary: return
+	recovered_save = false
+	var d := read_save(SAVE)
+	if d.is_empty():
+		d = read_save(SAVE_TEMP)
+		if d.is_empty(): d = read_save(SAVE_BACKUP)
+		recovered_save = not d.is_empty()
+	if d.is_empty(): return
 	credits = maxi(0, int(d.get("credits", 1500)))
 	packs = int(d.get("packs", 0))
 	owned = d.get("owned", {})
@@ -120,12 +157,33 @@ func load_save() -> void :
 	claimed_full = bool(d.get("claimed_full", false))
 	redeemed_count = maxi(0, int(d.get("redeemed_count", 0)))
 
-func save_game() -> void :
-	var f: = FileAccess.open(SAVE, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled, "claimed_milestones": claimed_milestones, "exchange_total": exchange_total, "pack_theme": pack_theme, "pending_theme": pending_theme, "claimed_sets": claimed_sets, "claimed_full": claimed_full, "redeemed_count": redeemed_count}))
+func save_game() -> void:
+	var payload := JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled, "claimed_milestones": claimed_milestones, "exchange_total": exchange_total, "pack_theme": pack_theme, "pending_theme": pending_theme, "claimed_sets": claimed_sets, "claimed_full": claimed_full, "redeemed_count": redeemed_count})
+	save_failed = true
+	var f := FileAccess.open(SAVE_TEMP, FileAccess.WRITE)
+	if f == null: return
+	f.store_string(payload)
+	f.flush()
+	var error := f.get_error()
+	f.close()
+	if error != OK or read_save(SAVE_TEMP).is_empty(): return
+	if not read_save(SAVE).is_empty():
+		# Keep the preceding valid snapshot before replacing the primary.
+		var backup := FileAccess.open(SAVE_BACKUP, FileAccess.WRITE)
+		if backup == null: return
+		backup.store_string(FileAccess.get_file_as_string(SAVE))
+		backup.flush()
+		var backup_error := backup.get_error()
+		backup.close()
+		if backup_error != OK or read_save(SAVE_BACKUP).is_empty(): return
+	var result := DirAccess.rename_absolute(ProjectSettings.globalize_path(SAVE_TEMP), ProjectSettings.globalize_path(SAVE))
+	if result != OK: return
+	save_failed = false
+	recovered_save = false
+
 
 func tex(n: String) -> Texture2D:
+	if n.is_valid_int(): return load(ASSET + n + ".png")
 	if not cache.has(n): cache[n] = load(ASSET + n + ".png")
 	return cache[n]
 
@@ -199,6 +257,9 @@ func render() -> void :
 	stop_preview()
 	detail_modal = null
 	detail_card = null
+	modal_focus.clear()
+	modal_focus_modes.clear()
+	prior_focus = null
 	if pack_hover != null and pack_hover.is_valid(): pack_hover.kill()
 	pack_hover = null
 	shown_face = false
@@ -226,6 +287,12 @@ func render() -> void :
 		"results": draw_results(head + 58)
 		"archive": draw_archive(head + 58)
 	if is_instance_valid(primary): primary.grab_focus()
+	elif state == "archive":
+		var archive_focus := ui.find_child("ArchiveFilter", true, false)
+		if archive_focus is Control: archive_focus.grab_focus()
+	if save_failed or recovered_save:
+		var message := "SAVE FAILED — PROGRESS MAY NOT PERSIST" if save_failed else "BACKUP SAVE RECOVERED"
+		text_at(ui, message, Rect2(12, 54, W - 24, 24), 13, Color("ffe0a2"), true)
 
 func pack_pool(theme: int) -> Array:
 	var pool: Array = []
@@ -749,6 +816,7 @@ func claim_milestones() -> void:
 func cycle_archive_filter() -> void:
 	if busy: return
 	archive_filter = (archive_filter + 1) % ARCHIVE_FILTERS.size()
+	archive_page = 0
 	render()
 
 func archive_matches(record: Dictionary) -> bool:
@@ -797,17 +865,28 @@ func claim_set_rewards() -> void:
 	render()
 	if completed_now: show_completion()
 
+func matching_records() -> Array:
+	var matches: Array = []
+	for record in records:
+		if archive_matches(record): matches.append(record)
+	return matches
+
 func update_search(value: String) -> void:
 	search_text = value
-	if not is_instance_valid(archive_grid): return
-	for child in archive_grid.get_children():
-		var id := str(child.get_meta("record_id", ""))
-		child.visible = archive_matches(find_record(id))
+	archive_page = 0
+	rebuild_archive_grid()
+
+func change_archive_page(delta: int) -> void:
+	if busy: return
+	archive_page += delta
+	rebuild_archive_grid()
+	if is_instance_valid(archive_scroll): archive_scroll.scroll_vertical = 0
 
 func draw_archive(top: float) -> void :
 	text_at(ui, "ARCHIVE  /  %d OF %d RECORDS  •  %d PACKS" % [owned.size(), records.size(), packs], Rect2(0, top, W, 42), 22, Color("e8c082"), true)
 	var filter_width := (W - 48) / 3.0
-	button(ui, ARCHIVE_FILTERS[archive_filter], Rect2(12, top + 47, filter_width, 46), cycle_archive_filter)
+	var filter_button := button(ui, ARCHIVE_FILTERS[archive_filter], Rect2(12, top + 47, filter_width, 46), cycle_archive_filter)
+	filter_button.name = "ArchiveFilter"
 	var dup_count := exchangeable_count()
 	var exchange_btn := button(ui, "EXCHANGE %d" % dup_count, Rect2(24 + filter_width, top + 47, filter_width, 46), exchange_duplicates)
 	exchange_btn.disabled = dup_count == 0
@@ -830,7 +909,8 @@ func draw_archive(top: float) -> void :
 	var scroll: = ScrollContainer.new()
 	ui.add_child(scroll)
 	scroll.position = Vector2(18, top + 183)
-	scroll.size = Vector2(W - 36, H - top - 197)
+	scroll.size = Vector2(W - 36, H - top - 251)
+	archive_scroll = scroll
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	var grid: = GridContainer.new()
 	archive_grid = grid
@@ -839,8 +919,25 @@ func draw_archive(top: float) -> void :
 	grid.add_theme_constant_override("h_separation", 12)
 	grid.add_theme_constant_override("v_separation", 12)
 	scroll.add_child(grid)
-	var cw: = (W - 56 - (grid.columns - 1) * 12) / grid.columns
-	for r in records:
+	archive_prev = button(ui, "PREV", Rect2(18, H - 54, 108, 44), change_archive_page.bind(-1))
+	archive_next = button(ui, "NEXT", Rect2(W - 126, H - 54, 108, 44), change_archive_page.bind(1))
+	archive_page_label = text_at(ui, "", Rect2(130, H - 54, W - 260, 44), 16, Color("e8c082"), true)
+	rebuild_archive_grid()
+
+func rebuild_archive_grid() -> void:
+	if not is_instance_valid(archive_grid): return
+	var grid := archive_grid
+	for child in grid.get_children():
+		grid.remove_child(child)
+		child.queue_free()
+	var matches := matching_records()
+	var page_count := maxi(1, ceili(float(matches.size()) / ARCHIVE_PAGE_SIZE))
+	archive_page = clampi(archive_page, 0, page_count - 1)
+	archive_page_label.text = "%d / %d  •  %d RECORDS" % [archive_page + 1, page_count, matches.size()]
+	archive_prev.disabled = archive_page == 0
+	archive_next.disabled = archive_page >= page_count - 1
+	var cw := (W - 68 - (grid.columns - 1) * 12) / grid.columns
+	for r in matches.slice(archive_page * ARCHIVE_PAGE_SIZE, (archive_page + 1) * ARCHIVE_PAGE_SIZE):
 		var vb: = VBoxContainer.new()
 		vb.set_meta("record_id", r.id)
 		vb.visible = archive_matches(r)
@@ -848,11 +945,14 @@ func draw_archive(top: float) -> void :
 		grid.add_child(vb)
 		var b: = TextureButton.new()
 		var is_owned: = owned.has(r.id)
-		b.texture_normal = tex(r.id if is_owned else "back")
+		b.texture_normal = load(ASSET + r.id + ".png") if is_owned else tex("back")
 		b.ignore_texture_size = true
 		b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
 		b.custom_minimum_size = Vector2(cw, cw / 0.74)
 		b.disabled = false
+		b.focus_mode = Control.FOCUS_ALL
+		b.focus_entered.connect(func(): b.self_modulate = Color(1.18, 1.18, 1.18))
+		b.focus_exited.connect(func(): b.self_modulate = Color.WHITE)
 		if not is_owned: b.modulate = Color(0.66, 0.66, 0.72)
 		vb.add_child(b)
 		if is_owned:
@@ -887,11 +987,31 @@ func redeem_record(id: String, finish: int) -> bool:
 	_show_detail(id, finish)
 	return true
 
+func capture_modal_focus(root: Node) -> void:
+	for child in root.get_children():
+		if child == detail_modal: continue
+		if child is Control and child.focus_mode != Control.FOCUS_NONE:
+			modal_focus.append(child)
+			modal_focus_modes.append(child.focus_mode)
+			child.focus_mode = Control.FOCUS_NONE
+		capture_modal_focus(child)
+
+func activate_modal_focus() -> void:
+	prior_focus = get_viewport().gui_get_focus_owner()
+	capture_modal_focus(ui)
+
 func close_detail() -> void:
 	if is_instance_valid(detail_modal):
+		detail_modal.hide()
 		detail_modal.queue_free()
 	detail_modal = null
 	detail_card = null
+	for i in range(modal_focus.size()):
+		if is_instance_valid(modal_focus[i]): modal_focus[i].focus_mode = modal_focus_modes[i]
+	modal_focus.clear()
+	modal_focus_modes.clear()
+	if is_instance_valid(prior_focus): prior_focus.grab_focus()
+	prior_focus = null
 
 func _show_detail(id: String, finish: int = -1) -> void:
 	if busy: return
@@ -909,6 +1029,7 @@ func _show_detail(id: String, finish: int = -1) -> void:
 	ui.add_child(shade)
 	shade.size = Vector2(W, H)
 	shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	activate_modal_focus()
 	var cw := minf(W * 0.34, H * 0.48)
 	if portrait_layout: cw = minf(W * 0.42, H * 0.25)
 	var ch := cw / 0.74
@@ -958,6 +1079,8 @@ func show_completion() -> void:
 	panel.size = Vector2(W, H)
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	detail_modal = panel
+	panel.set_meta("completion", true)
+	activate_modal_focus()
 	var backdrop := pic(panel, "stage_gold", Rect2(0, 0, W, H), true)
 	backdrop.modulate = Color(0.38, 0.38, 0.42)
 	var brand := pic(panel, "logo", Rect2(W * 0.28, H * 0.08, W * 0.44, H * 0.14))
@@ -977,6 +1100,9 @@ func show_completion() -> void:
 func toggle_audio() -> void :
 	if busy: return
 	audio_enabled = not audio_enabled
+	if not audio_enabled:
+		snd.stop()
+		for player in audio_layers: player.stop()
 	save_game()
 	render()
 
@@ -1027,5 +1153,6 @@ func _unhandled_input(event: InputEvent) -> void :
 		elif event.button_index == JOY_BUTTON_LEFT_SHOULDER or event.button_index == JOY_BUTTON_RIGHT_SHOULDER:
 			var delta := -1 if event.button_index == JOY_BUTTON_LEFT_SHOULDER else 1
 			if state == "shop": change_theme(delta)
+			elif state == "archive": change_archive_page(delta)
 			elif state == "reveal" and revealed < pending.size():
 				choose_card(revealed + posmod(maxi(revealed, selected_index) - revealed + delta, pending.size() - revealed))
