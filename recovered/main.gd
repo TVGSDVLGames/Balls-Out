@@ -54,6 +54,11 @@ const ARCHIVE_FILTERS = ["ALL RECORDS", "OWNED", "MISSING", "FOIL VARIANTS"]
 const MILESTONE_STEP = 5
 const MILESTONE_REWARD = 250
 const EXCHANGE_VALUE = 50
+const REDEEM_COSTS = [300, 450, 700, 1000]
+var redeemed_count: int = 0
+var detail_modal: Control
+var detail_card: TextureRect
+var detail_finish: int = 0
 
 func _ready() -> void :
 	rng.randomize()
@@ -113,11 +118,12 @@ func load_save() -> void :
 		entry.count = maxi(int(entry.get("count", 1)), normalized.size())
 		owned[id] = entry
 	claimed_full = bool(d.get("claimed_full", false))
+	redeemed_count = maxi(0, int(d.get("redeemed_count", 0)))
 
 func save_game() -> void :
 	var f: = FileAccess.open(SAVE, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled, "claimed_milestones": claimed_milestones, "exchange_total": exchange_total, "pack_theme": pack_theme, "pending_theme": pending_theme, "claimed_sets": claimed_sets, "claimed_full": claimed_full}))
+		f.store_string(JSON.stringify({"credits": credits, "packs": packs, "owned": owned, "pending": pending, "revealed": revealed, "audio": audio_enabled, "claimed_milestones": claimed_milestones, "exchange_total": exchange_total, "pack_theme": pack_theme, "pending_theme": pending_theme, "claimed_sets": claimed_sets, "claimed_full": claimed_full, "redeemed_count": redeemed_count}))
 
 func tex(n: String) -> Texture2D:
 	if not cache.has(n): cache[n] = load(ASSET + n + ".png")
@@ -191,6 +197,8 @@ func finish_roll() -> int:
 
 func render() -> void :
 	stop_preview()
+	detail_modal = null
+	detail_card = null
 	if pack_hover != null and pack_hover.is_valid(): pack_hover.kill()
 	pack_hover = null
 	shown_face = false
@@ -449,9 +457,9 @@ func dossier_walkout(record: Dictionary, finish: int, top: float) -> void:
 	var panel := box(ui, 0, 0, W, H)
 	var backdrop := pic(panel, "stage_gold" if finish == 2 else "stage_crimson", Rect2(0, 0, W, H), true)
 	backdrop.modulate = Color(0.45, 0.45, 0.49)
-	var frame_w := minf(W * 0.73, H * 0.54)
+	var frame_w := minf(W * 0.73, H * 0.45)
 	var frame_h := frame_w / 0.74
-	var y := maxf(32, (H - frame_h) / 2)
+	var y := maxf(64, (H - frame_h) / 2 - 20)
 	var card := pic(panel, "back", Rect2((W - frame_w) / 2, y, frame_w, frame_h))
 	card.pivot_offset = card.size / 2
 	card.scale = Vector2(0.80, 0.80)
@@ -586,7 +594,7 @@ func reveal_one() -> void :
 	await t.finished
 	light_sweep(hero, COLORS[f], 0.65, 0.38)
 	ambient_bloom(COLORS[f], 0.18 if f == 0 else 0.35, 0.80)
-	await get_tree().create_timer(0.45).timeout
+	await get_tree().create_timer(0.12 if f == 0 else 0.35).timeout
 	if f > 0:
 		var stage_names: = ["vault", "stage_blue", "stage_gold", "stage_crimson"]
 		stage_fx = pic(ui, stage_names[f], Rect2(0, 0, W, H), true)
@@ -626,7 +634,8 @@ func reveal_one() -> void :
 		light_pulse.tween_property(stage_fx, "modulate", Color.WHITE, 0.7).set_trans(Tween.TRANS_SINE)
 	if f > 0: animated_finish(hero, f, Rect2(Vector2.ZERO, hero.size))
 	var is_new := not owned.has(d.id)
-	cue.text = FINISHES[f] + ("  /  NEW RECORD" if is_new else "  /  ARCHIVED COPY")
+	var new_finish := not has_finish(d.id, f)
+	cue.text = FINISHES[f] + ("  /  NEW RECORD" if is_new else ("  /  NEW FINISH" if new_finish else "  /  ARCHIVED COPY"))
 	cue.modulate = COLORS[f]
 	grant_one(target_index)
 	shown_face = true
@@ -780,11 +789,13 @@ func claim_set_rewards() -> void:
 	for theme in [1, 2]:
 		if not claimed_sets.has(theme) and not pack_pool(theme).is_empty() and set_count(theme) == pack_pool(theme).size():
 			claimed_sets.append(theme)
-	if records.size() >= 50 and foil_count() == records.size() * 4: claimed_full = true
+	var completed_now := not claimed_full and records.size() >= 50 and foil_count() == records.size() * 4
+	if completed_now: claimed_full = true
 	credits += reward
 	save_game()
 	play_sound(3)
 	render()
+	if completed_now: show_completion()
 
 func update_search(value: String) -> void:
 	search_text = value
@@ -811,9 +822,10 @@ func draw_archive(top: float) -> void :
 	search.placeholder_text = "Search name, year or record ID"
 	search.text = search_text
 	search.text_changed.connect(update_search)
-	var reward := button(ui, "SETS +%d" % set_reward_available(), Rect2(W * 0.52 + 4, top + 101, W * 0.48 - 16, 42), claim_set_rewards)
-	reward.disabled = set_reward_available() == 0
+	var reward := button(ui, "COMPLETION" if claimed_full else "SETS +%d" % set_reward_available(), Rect2(W * 0.52 + 4, top + 101, W * 0.48 - 16, 42), show_completion if claimed_full else claim_set_rewards)
+	reward.disabled = not claimed_full and set_reward_available() == 0
 	var progress := "%d/%d finishes  •  Cases %d/%d  •  Persons %d/%d" % [foil_count(), records.size() * 4, set_count(1), pack_pool(1).size(), set_count(2), pack_pool(2).size()]
+	if claimed_full: progress = "ARCHIVE COMPLETE  /  200 OF 200 FINISHES"
 	text_at(ui, progress, Rect2(12, top + 147, W - 24, 30), 16 if portrait_layout else 18, Color("e8c082"), true)
 	var scroll: = ScrollContainer.new()
 	ui.add_child(scroll)
@@ -840,8 +852,8 @@ func draw_archive(top: float) -> void :
 		b.ignore_texture_size = true
 		b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
 		b.custom_minimum_size = Vector2(cw, cw / 0.74)
-		b.disabled = not is_owned
-		if not is_owned: b.modulate = Color(0.45, 0.45, 0.5)
+		b.disabled = false
+		if not is_owned: b.modulate = Color(0.66, 0.66, 0.72)
 		vb.add_child(b)
 		if is_owned:
 			var finishes: Array = owned[r.id].finishes
@@ -850,46 +862,117 @@ func draw_archive(top: float) -> void :
 			if highest > 0: animated_finish(b, highest, Rect2(0, 0, cw, cw / 0.74))
 		b.pressed.connect(_show_detail.bind(r.id))
 		var l: = Label.new()
-		l.text = ("×%d  /  %d OF 4 FOILS" % [int(owned[r.id].count), owned[r.id].finishes.size()]) if is_owned else "UNFILED  /  " + r.id
+		l.text = ("×%d  /  %d OF 4 FOILS" % [int(owned[r.id].count), owned[r.id].finishes.size()]) if is_owned else "UNFILED  /  " + str(r.case)
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		vb.add_child(l)
 
-func _show_detail(id: String) -> void :
+func has_finish(id: String, finish: int) -> bool:
+	return owned.has(id) and owned[id].finishes.has(finish)
+
+func can_redeem(id: String, finish: int) -> bool:
+	return not busy and state == "archive" and finish >= 0 and finish < REDEEM_COSTS.size() and not find_record(id).is_empty() and not has_finish(id, finish) and credits >= REDEEM_COSTS[finish]
+
+func redeem_record(id: String, finish: int) -> bool:
+	if not can_redeem(id, finish): return false
+	var entry: Dictionary = owned.get(id, {"count": 0, "finishes": []})
+	entry.count = int(entry.count) + 1
+	entry.finishes.append(finish)
+	owned[id] = entry
+	credits -= REDEEM_COSTS[finish]
+	redeemed_count += 1
+	save_game()
+	play_sound(3)
+	render()
+	_show_detail(id, finish)
+	return true
+
+func close_detail() -> void:
+	if is_instance_valid(detail_modal):
+		detail_modal.queue_free()
+	detail_modal = null
+	detail_card = null
+
+func _show_detail(id: String, finish: int = -1) -> void:
 	if busy: return
 	var r: Dictionary = find_record(id)
 	if r.is_empty(): return
-	var shade: = ColorRect.new()
-	shade.color = Color(0.02, 0.03, 0.05, 0.95)
+	close_detail()
+	selected_id = id
+	detail_finish = 0
+	if finish >= 0 and finish <= 3: detail_finish = finish
+	elif owned.has(id):
+		for variant in owned[id].finishes: detail_finish = maxi(detail_finish, int(variant))
+	var shade := ColorRect.new()
+	detail_modal = shade
+	shade.color = Color(0.025, 0.032, 0.05, 0.98)
 	ui.add_child(shade)
 	shade.size = Vector2(W, H)
 	shade.mouse_filter = Control.MOUSE_FILTER_STOP
-	var cw: = minf(W * 0.33, H * 0.48)
-	var ch: = cw / 0.74
-	if portrait_layout:
-		cw = minf(W * 0.48, H * 0.3)
-		ch = cw / 0.74
-	pic(shade, r.id, Rect2((W - cw) / 2 if portrait_layout else W * 0.06, 44, cw, ch))
-	var tx: = 28.0 if portrait_layout else W * 0.43
-	var ty: = ch + 65 if portrait_layout else 80.0
-	var tw: = W - tx - 30
-	text_at(shade, r.case.to_upper(), Rect2(tx, ty, tw, 42), 28, Color("e8c082"))
-	text_at(shade, r.year + "  /  " + r.loc, Rect2(tx, ty + 46, tw, 34), 20)
-	if owned.has(id):
-		var names: Array[String] = []
-		for variant in owned[id].finishes: names.append(FINISHES[int(variant)])
-		var foil_text := text_at(shade, "FINISHES: " + ", ".join(names), Rect2(tx, ty + 230, tw, 64), 16, Color("e8c082"))
-		foil_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var desc: = text_at(shade, r.description, Rect2(tx, ty + 85, tw, 140), 20, Color("dce4ef"))
+	var cw := minf(W * 0.34, H * 0.48)
+	if portrait_layout: cw = minf(W * 0.42, H * 0.25)
+	var ch := cw / 0.74
+	var x := (W - cw) / 2 if portrait_layout else W * 0.055
+	detail_card = pic(shade, r.id, Rect2(x, 30, cw, ch))
+	if detail_finish > 0: animated_finish(detail_card, detail_finish, Rect2(Vector2.ZERO, detail_card.size))
+	var tx := 24.0 if portrait_layout else W * 0.43
+	var ty := ch + 45 if portrait_layout else 44.0
+	var tw := W - tx - 24
+	var title_label := text_at(shade, str(r.case).to_upper(), Rect2(tx, ty, tw, 45), 25 if portrait_layout else 31, Color("e8c082"))
+	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	text_at(shade, str(r.year) + "  /  " + str(r.loc), Rect2(tx, ty + 44, tw, 32), 18)
+	var desc := text_at(shade, str(r.description), Rect2(tx, ty + 79, tw, 130 if portrait_layout else 110), 18, Color("dce4ef"))
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var tab_y := ty + (215 if portrait_layout else 200)
+	text_at(shade, "FINISH COLLECTION  /  %d OF 4" % (owned[id].finishes.size() if owned.has(id) else 0), Rect2(tx, tab_y, tw, 30), 17, Color("e8c082"))
+	var bw := (tw - 12) / 4
+	for variant in range(4):
+		var names := ["BASE", "BLUE", "GOLD", "CRIMSON"]
+		var caption := names[variant] + (" ✓" if has_finish(id, variant) else "")
+		var b := button(shade, caption, Rect2(tx + variant * (bw + 4), tab_y + 34, bw, 48), _show_detail.bind(id, variant), variant == detail_finish)
+		b.add_theme_font_size_override("font_size", 14 if portrait_layout else 17)
+	var status := "COLLECTED  /  " + FINISHES[detail_finish] if has_finish(id, detail_finish) else "MISSING  /  " + FINISHES[detail_finish]
+	text_at(shade, status, Rect2(tx, tab_y + 86, tw, 31), 17, COLORS[detail_finish])
+	if state == "archive":
+		var cost: int = REDEEM_COSTS[detail_finish]
+		var action := "ALREADY FILED" if has_finish(id, detail_finish) else "REDEEM %d CR" % cost
+		var redeem := button(shade, action, Rect2(tx, tab_y + 121, tw, 48), redeem_record.bind(id, detail_finish), true)
+		redeem.disabled = not can_redeem(id, detail_finish)
+		if not has_finish(id, detail_finish) and credits < cost: redeem.text = "NEED %d MORE CR" % (cost - credits)
+		text_at(shade, "BALANCE  %d CR  •  GUARANTEED FINISH" % credits, Rect2(tx, tab_y + 174, tw, 28), 15, Color("b5c0cf"))
 	var art_label := text_at(shade, str(r.get("artwork_type", "Historical record")), Rect2(tx, H - 178, tw, 42), 15, Color("b5c0cf"))
 	art_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var source_width := minf(tw, 300.0) if not r.has("photo_source") else (tw - 8.0) / 2.0
 	button(shade, "READ SOURCE", Rect2(tx, H - 125, source_width, 50), func(): OS.shell_open(r.url))
 	if r.has("photo_source"):
 		button(shade, "PHOTO CREDIT", Rect2(tx + source_width + 8, H - 125, source_width, 50), func(): OS.shell_open(r.photo_source))
-	var close: = button(shade, "CLOSE", Rect2(tx, H - 62, minf(tw, 300), 48), func(): shade.queue_free(), true)
+	var close := button(shade, "CLOSE", Rect2(tx, H - 62, minf(tw, 300), 48), close_detail)
 	close.grab_focus()
+
+func show_completion() -> void:
+	if busy or not claimed_full: return
+	close_detail()
+	var panel := ColorRect.new()
+	panel.color = Color("0b0e16")
+	ui.add_child(panel)
+	panel.size = Vector2(W, H)
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	detail_modal = panel
+	var backdrop := pic(panel, "stage_gold", Rect2(0, 0, W, H), true)
+	backdrop.modulate = Color(0.38, 0.38, 0.42)
+	var brand := pic(panel, "logo", Rect2(W * 0.28, H * 0.08, W * 0.44, H * 0.14))
+	var heading := text_at(panel, "ARCHIVE COMPLETE", Rect2(0, H * 0.25, W, 56), 35 if portrait_layout else 50, Color("ffe0a2"), true)
+	var count := text_at(panel, "50 RECORDS  /  200 FINISHES", Rect2(0, H * 0.36, W, 44), 24, Color.WHITE, true)
+	var stats := text_at(panel, "%d PACKS OPENED   •   %d DIRECT REDEMPTIONS" % [packs, redeemed_count], Rect2(0, H * 0.47, W, 44), 17 if portrait_layout else 22, Color("e8c082"), true)
+	var reward := text_at(panel, "2,500 CR COMPLETION REWARD FILED", Rect2(0, H * 0.58, W, 44), 19, Color("e8c082"), true)
+	for node in [brand, heading, count, stats, reward]:
+		node.modulate.a = 0.0
+	var entrance := panel.create_tween()
+	for node in [brand, heading, count, stats, reward]:
+		entrance.tween_property(node, "modulate:a", 1.0, 0.22)
+	button(panel, "RETURN TO ARCHIVE", Rect2(W * 0.17, H - 100, W * 0.66, 54), close_detail, true).grab_focus()
+	layer_sound(0, -12.0, 0.85)
+	play_sound(4)
 
 func toggle_audio() -> void :
 	if busy: return
@@ -919,14 +1002,24 @@ func layer_sound(n: int, gain: float, pitch: float) -> void:
 func _exit_tree() -> void:
 	stop_preview()
 	if pack_hover != null and pack_hover.is_valid(): pack_hover.kill()
+	if is_instance_valid(snd):
+		snd.stop()
+		snd.stream = null
+	for player in audio_layers:
+		if is_instance_valid(player):
+			player.stop()
+			player.stream = null
 	cache.clear()
 	foil_shader = null
 
 func _unhandled_input(event: InputEvent) -> void :
 	if event.is_action_pressed("ui_cancel"):
-		if not busy: _shop()
+		if not busy:
+			if is_instance_valid(detail_modal): close_detail()
+			else: _shop()
 		get_viewport().set_input_as_handled()
 	if event is InputEventJoypadButton and event.pressed:
+		if is_instance_valid(detail_modal): return
 		if event.button_index == JOY_BUTTON_X:
 			if state == "reveal": reveal_all()
 		elif event.button_index == JOY_BUTTON_Y:
