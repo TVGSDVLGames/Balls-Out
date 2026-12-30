@@ -100,7 +100,18 @@ func load_save() -> void :
 	pack_theme = clampi(int(d.get("pack_theme", 0)), 0, THEME_NAMES.size() - 1)
 	pending_theme = clampi(int(d.get("pending_theme", 0)), 0, THEME_NAMES.size() - 1)
 	selected_index = -1
-	claimed_sets = d.get("claimed_sets", [])
+	claimed_sets = []
+	for theme in d.get("claimed_sets", []):
+		if not claimed_sets.has(int(theme)): claimed_sets.append(int(theme))
+	for id in owned:
+		var entry: Dictionary = owned[id]
+		var normalized: Array = []
+		for variant in entry.get("finishes", []):
+			var value := clampi(int(variant), 0, 3)
+			if not normalized.has(value): normalized.append(value)
+		entry.finishes = normalized
+		entry.count = maxi(int(entry.get("count", 1)), normalized.size())
+		owned[id] = entry
 	claimed_full = bool(d.get("claimed_full", false))
 
 func save_game() -> void :
