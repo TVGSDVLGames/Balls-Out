@@ -4,7 +4,9 @@ const COST = 250
 const SAVE = "user://case_archive_v2.json"
 const SAVE_BACKUP = "user://case_archive_v2.bak"
 const SAVE_TEMP = "user://case_archive_v2.tmp"
-const BUILD_VERSION = "1.0"
+const BUILD_VERSION = "2.0 P01"
+var impact_shader: Shader
+var fx_count: int = 0
 var qa_local: bool = false
 var recovered_save: bool = false
 var save_failed: bool = false
@@ -433,6 +435,111 @@ void fragment() {
 	fade.tween_method(func(v: float): m.set_shader_parameter("energy", v), strength, 0.0, seconds * 0.72).set_trans(Tween.TRANS_SINE)
 	fade.tween_callback(light.queue_free)
 
+# Native, transient effects composited over the existing production artwork.
+# One canvas shader per burst, no persistent particle nodes or full-screen flashes.
+func energy_burst(parent: Control, center: Vector2, tint: Color, tier: int, seconds: float, mode: float = 0.0) -> void:
+	var fx := ColorRect.new()
+	parent.add_child(fx)
+	fx.size = Vector2(W, H)
+	fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if impact_shader == null:
+		impact_shader = Shader.new()
+		impact_shader.code = """shader_type canvas_item;
+render_mode blend_add;
+uniform vec2 origin = vec2(0.5);
+uniform float aspect = 1.0;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float progress = 0.0;
+uniform float tier = 1.0;
+uniform float mode = 0.0;
+float hash(float v) { return fract(sin(v * 91.73 + 17.91) * 43758.5453); }
+void fragment() {
+	vec2 p = (UV-origin)*vec2(aspect,1.0);
+	float r = length(p);
+	float a = atan(p.y,p.x);
+	float t = progress;
+	float fade = sin(clamp(t,0.0,1.0)*3.14159);
+	float radius = mix(0.03,0.74,t);
+	float ring = exp(-pow((r-radius)*48.0,2.0));
+	float ring2 = exp(-pow((r-radius*0.65)*65.0,2.0));
+	float rays = pow(max(0.0, sin(a*(9.0+tier*3.0)+t*0.5)),18.0);
+	float beam = rays * exp(-r*3.0) * smoothstep(0.04,0.12,r) * (1.0-smoothstep(radius,radius+0.25,r));
+	float streak = 0.0;
+	for (int i=0;i<24;i++) {
+		float seed=float(i)+1.0;
+		float angle=hash(seed)*6.28318;
+		float speed=mix(0.18,0.78,hash(seed+29.0));
+		vec2 dir=vec2(cos(angle),sin(angle));
+		vec2 q=p-dir*(0.06+speed*t);
+		float along=dot(q,dir);
+		float across=dot(q,vec2(-dir.y,dir.x));
+		streak+=exp(-across*across*42000.0)*exp(-along*along*950.0)*(0.5+hash(seed+11.0));
+	}
+	float core = exp(-r*r*45.0)*pow(1.0-t,3.0);
+	float flare=exp(-abs(p.y)*105.0)*exp(-abs(p.x)*4.0)*pow(1.0-t,2.0);
+	float charge=exp(-pow((r-mix(0.64,0.08,t))*38.0,2.0));
+	float alpha=(ring*0.48+ring2*0.18+beam*0.48+streak*0.52+core*0.32+flare*0.36)*fade;
+	if(mode>0.5) alpha=(charge*0.42+beam*0.24+streak*0.12)*fade;
+	alpha*=0.42+tier*0.19;
+	COLOR=vec4(mix(tint.rgb,vec3(1.0),0.3),clamp(alpha,0.0,0.85));
+}"""
+	var mat := ShaderMaterial.new()
+	mat.shader = impact_shader
+	mat.set_shader_parameter("origin", center / Vector2(W, H))
+	mat.set_shader_parameter("aspect", W / maxf(1.0, H))
+	mat.set_shader_parameter("tint", tint)
+	mat.set_shader_parameter("tier", float(tier))
+	mat.set_shader_parameter("mode", mode)
+	fx.material = mat
+	fx_count += 1
+	var burst := fx.create_tween()
+	burst.tween_method(func(v: float): mat.set_shader_parameter("progress", v), 0.0, 1.0, seconds)
+	burst.tween_callback(fx.queue_free)
+
+func pack_card_fan(center: Vector2, tint: Color) -> void:
+	var width := minf(W * 0.17, H * 0.17)
+	var height := width / 0.74
+	for i in range(5):
+		var card := pic(ui, "back", Rect2(center - Vector2(width,height)*0.5, Vector2(width,height)))
+		card.pivot_offset = card.size * 0.5
+		card.scale = Vector2(0.24,0.24)
+		card.modulate.a = 0.0
+		var offset := float(i - 2)
+		var dest := Vector2(W * 0.5 + offset * width * 0.88 - width * 0.5, H * 0.48 - height * 0.5 + absf(offset)*14.0)
+		var launch := card.create_tween()
+		launch.tween_interval(i * 0.055)
+		launch.tween_property(card, "position", dest, 0.46).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		launch.parallel().tween_property(card, "scale", Vector2.ONE, 0.46).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		launch.parallel().tween_property(card, "rotation", offset * 0.10, 0.46)
+		launch.parallel().tween_property(card, "modulate:a", 1.0, 0.18)
+		launch.tween_interval(0.30)
+		launch.tween_property(card, "modulate:a", 0.0, 0.18)
+		launch.tween_callback(card.queue_free)
+		light_sweep(card, tint, 0.62, 0.44)
+
+func case_stats(parent: Control, record: Dictionary, rect: Rect2, compact: bool = false) -> Control:
+	var panel := Panel.new()
+	parent.add_child(panel)
+	panel.position = rect.position
+	panel.size = rect.size
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.035, 0.055, 0.085, 0.96)
+	style.border_color = Color("7c91ac")
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(5)
+	panel.add_theme_stylebox_override("panel", style)
+	var rows: Array = record.get("stats", [])
+	var w := (rect.size.x - 18.0) / maxf(1.0, float(rows.size()))
+	for i in range(rows.size()):
+		var stat: Dictionary = rows[i]
+		var label := text_at(panel, str(stat.label), Rect2(9 + w * i, 3, w - 7, 23), 12 if compact else 15, Color("b3c0d4"))
+		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		var value := text_at(panel, str(stat.value), Rect2(9 + w * i, 25, w - 7, rect.size.y - 29), 19 if compact else 23, Color("ffe0ac"))
+		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		value.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	return panel
+
 func open_pack() -> void :
 	if busy or state != "shop" or credits < COST or records.is_empty(): return
 	var pool := pack_pool(pack_theme)
@@ -463,12 +570,14 @@ func open_pack() -> void :
 	var real_h: = minf(sz.y, sz.x / ratio)
 	var real_w: = real_h * ratio
 	var real_pos: = pos + (sz - Vector2(real_w, real_h)) / 2.0
-	var focus: = text_at(ui, "VERIFYING SEAL", Rect2(0, H - 57, W, 35), 20, Color("e8c082"), true)
+	var focus: = text_at(ui, "VERIFYING SEAL", Rect2(0, H - (64 if portrait_layout else 57), W, 35), 20, Color("e8c082"), true)
 	play_sound(1)
 	var t: = create_tween().set_parallel(true)
 	t.tween_property(stage, "modulate", Color(0.56, 0.64, 0.78), 0.55)
 	t.tween_property(hero, "scale", Vector2(1.12, 1.12), 0.55).set_trans(Tween.TRANS_SINE)
 	await t.finished
+	energy_burst(ui, hero.position + hero.size * 0.5, THEME_COLORS[pending_theme], 1, 1.15, 1.0)
+	layer_sound(2, -13.0, 0.60)
 	focus.text = "VERIFYING SECURITY MARKS"
 	light_sweep(hero, Color("e8c082"), 0.75, 0.55)
 	ambient_bloom(Color("c9a875"), 0.20, 0.85)
@@ -479,6 +588,8 @@ func open_pack() -> void :
 	for angle in [-0.018, 0.022, -0.035, 0.045, -0.055, 0.0]:
 		tension.tween_property(hero, "rotation", angle, 0.115).set_trans(Tween.TRANS_SINE)
 	await tension.finished
+	energy_burst(ui, hero.position + hero.size * 0.5, THEME_COLORS[pending_theme], 2, 0.66, 1.0)
+	layer_sound(2, -10.0, 0.93)
 	focus.text = "SEAL VERIFIED"
 	var charge := create_tween()
 	charge.tween_property(hero, "scale", Vector2(1.19, 1.19), 0.36).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
@@ -491,6 +602,7 @@ func open_pack() -> void :
 	body.pivot_offset = body.size / 2
 	seal.pivot_offset = seal.size / 2
 	focus.text = "SEAL BROKEN"
+	energy_burst(ui, real_pos + Vector2(real_w * 0.5, real_h * 0.15), THEME_COLORS[pending_theme], 3, 1.15)
 	play_sound(0)
 	var tear: = create_tween().set_parallel(true)
 	tear.tween_property(seal, "position", seal.position + Vector2(real_w * 0.65, - real_h * 0.5), 0.48).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
@@ -502,7 +614,10 @@ func open_pack() -> void :
 	tear.tween_property(stage, "modulate", Color(1.3, 1.12, 0.95), 0.2)
 	await tear.finished
 	focus.text = "FIVE RECORDS RECOVERED"
-	await get_tree().create_timer(0.38).timeout
+	pack_card_fan(real_pos + Vector2(real_w * 0.5, real_h * 0.2), THEME_COLORS[pending_theme])
+	energy_burst(ui, Vector2(W * 0.5, H * 0.48), THEME_COLORS[pending_theme], 2, 1.05)
+	layer_sound(3, -9.0, 1.1)
+	await get_tree().create_timer(1.10).timeout
 	state = "reveal"
 	busy = false
 	_resize()
@@ -584,6 +699,7 @@ func dossier_walkout(record: Dictionary, finish: int, top: float) -> void:
 	layer_sound(0, -8.0, 0.70)
 	play_sound(finish + 1)
 	await impact.finished
+	energy_burst(panel, card.position + card.size * 0.5, COLORS[finish], finish, 1.15)
 	light_sweep(card, COLORS[finish], 0.85, 0.8)
 	await get_tree().create_timer(0.85).timeout
 	var leave := panel.create_tween()
@@ -676,12 +792,13 @@ func reveal_one() -> void :
 		var edge = hero.get_meta("preview_edge")
 		if is_instance_valid(edge): edge.queue_free()
 		hero.remove_meta("preview_edge")
-	var cue: = text_at(ui, "CHECKING RECORD", Rect2(0, H - 151, W, 30), 20, Color("d5dce8"), true)
+	var cue: = text_at(ui, "CHECKING RECORD", Rect2(0, H - (193 if portrait_layout else 151), W, 30), 20, Color("d5dce8"), true)
 	var t: = create_tween().set_parallel(true)
 	t.tween_property(hero, "scale", Vector2(1.08, 1.08), 0.36).set_trans(Tween.TRANS_SINE)
 	t.tween_property(stage, "modulate", Color(0.48, 0.51, 0.6), 0.36)
 	play_sound(1)
 	await t.finished
+	energy_burst(ui, hero.position + hero.size * 0.5, COLORS[f], f, 0.85, 1.0)
 	light_sweep(hero, COLORS[f], 0.65, 0.38)
 	ambient_bloom(COLORS[f], 0.18 if f == 0 else 0.35, 0.80)
 	await get_tree().create_timer(0.12 if f == 0 else 0.35).timeout
@@ -703,6 +820,8 @@ func reveal_one() -> void :
 		pulse.tween_property(hero, "scale", Vector2(1.16, 1.16), 0.48).set_trans(Tween.TRANS_SINE)
 		pulse.tween_property(stage_fx, "modulate", Color(1.18, 1.18, 1.18, 1), 0.48)
 		await pulse.finished
+		energy_burst(ui, hero.position + hero.size * 0.5, COLORS[f], f, 1.0, 1.0)
+		layer_sound(2, -12.0, 0.75 + f * 0.07)
 		light_sweep(hero, COLORS[f], 0.8, 0.70)
 		ambient_bloom(COLORS[f], 0.24 + f * 0.10, 1.10)
 		var anticipation := create_tween()
@@ -717,6 +836,7 @@ func reveal_one() -> void :
 	flip.tween_property(hero, "rotation", 0.0, 0.28)
 	await flip.finished
 	hero.texture = tex(d.id)
+	energy_burst(ui, hero.position + hero.size * 0.5, COLORS[f], f, 0.72 + 0.15 * f)
 	ambient_bloom(COLORS[f], 0.30 + f * 0.15, 0.9)
 	if f > 0 and is_instance_valid(stage_fx):
 		var light_pulse: = create_tween()
@@ -740,6 +860,18 @@ func reveal_one() -> void :
 	settle.tween_property(hero, "scale", Vector2.ONE, 0.42).set_trans(Tween.TRANS_SINE)
 	settle.tween_property(stage, "modulate", Color.WHITE, 0.65)
 	await settle.finished
+	var stat_record := find_record(str(d.id))
+	var stats_w := minf(W - 32.0, 520.0) if portrait_layout else minf(W * 0.34, 430.0)
+	var stats_y := H - 285.0 if portrait_layout else H - 220.0
+	if portrait_layout:
+		hero.scale = Vector2(0.82, 0.82)
+		hero.position.y -= 25
+	var stats_x := (W - stats_w) * 0.5 if portrait_layout else 18.0
+	var stat_panel := case_stats(ui, stat_record, Rect2(stats_x, stats_y, stats_w, 75 if portrait_layout else 78), true)
+	stat_panel.modulate.a = 0.0
+	var stat_tween := stat_panel.create_tween()
+	stat_tween.tween_property(stat_panel, "modulate:a", 1.0, 0.26)
+	await stat_tween.finished
 	busy = false
 	primary.disabled = false
 	primary.text = "VIEW PACK" if revealed == pending.size() else "NEXT RECORD"
@@ -1067,9 +1199,13 @@ func _show_detail(id: String, finish: int = -1) -> void:
 	var title_label := text_at(shade, str(r.case).to_upper(), Rect2(tx, ty, tw, 45), 25 if portrait_layout else 31, Color("e8c082"))
 	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	text_at(shade, str(r.year) + "  /  " + str(r.loc), Rect2(tx, ty + 44, tw, 32), 18)
-	var desc := text_at(shade, str(r.description), Rect2(tx, ty + 79, tw, 130 if portrait_layout else 110), 18, Color("dce4ef"))
+	var desc := text_at(shade, str(r.description), Rect2(tx, ty + 79, tw, 66 if portrait_layout else 110), 17 if portrait_layout else 18, Color("dce4ef"))
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var tab_y := ty + (215 if portrait_layout else 200)
+	if portrait_layout:
+		case_stats(shade, r, Rect2(tx, ty + 146, tw, 66), true)
+	else:
+		case_stats(shade, r, Rect2(x, ch + 42, W * 0.36, 84), true)
+	var tab_y := ty + (222 if portrait_layout else 200)
 	text_at(shade, "FINISH COLLECTION  /  %d OF 4" % (owned[id].finishes.size() if owned.has(id) else 0), Rect2(tx, tab_y, tw, 30), 17, Color("e8c082"))
 	var bw := (tw - 12) / 4
 	for variant in range(4):
@@ -1151,7 +1287,7 @@ func layer_sound(n: int, gain: float, pitch: float) -> void:
 		player.play()
 
 func publish_qa() -> void:
-	if not qa_local: return
+	if not OS.has_feature("web"): return
 	var targets := {}
 	for key in ["primary", "RevealAll"]:
 		var control: Control = primary if key == "primary" else ui.find_child(key, true, false)
@@ -1159,7 +1295,8 @@ func publish_qa() -> void:
 			var r := control.get_global_rect()
 			targets[key] = {"x": r.position.x + r.size.x * 0.5, "y": r.position.y + r.size.y * 0.5}
 	var snapshot := {"version": BUILD_VERSION, "state": state, "credits": credits, "packs": packs, "revealed": revealed, "owned": owned.size(), "pending": pending.size(), "width": W, "height": H, "portrait": portrait_layout, "shown_face": shown_face, "targets": targets}
-	JavaScriptBridge.eval("window.__caseArchiveQA = " + JSON.stringify(snapshot))
+	if qa_local: JavaScriptBridge.eval("window.__caseArchiveQA = " + JSON.stringify(snapshot), true)
+	print("CASE_ARCHIVE_QA " + JSON.stringify(snapshot))
 
 func _exit_tree() -> void:
 	stop_preview()
@@ -1178,6 +1315,7 @@ func _exit_tree() -> void:
 			player.stream = null
 	cache.clear()
 	foil_shader = null
+	impact_shader = null
 
 func _unhandled_input(event: InputEvent) -> void :
 	if event.is_action_pressed("ui_cancel"):
