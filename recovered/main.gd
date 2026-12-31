@@ -4,7 +4,9 @@ const COST = 250
 const SAVE = "user://case_archive_v2.json"
 const SAVE_BACKUP = "user://case_archive_v2.bak"
 const SAVE_TEMP = "user://case_archive_v2.tmp"
-const BUILD_VERSION = "2.0 P01"
+const BUILD_VERSION = "2.0 P02"
+var scan_shader: Shader
+var cinematic_count: int = 0
 var impact_shader: Shader
 var fx_count: int = 0
 var qa_local: bool = false
@@ -79,8 +81,8 @@ var detail_finish: int = 0
 
 func _ready() -> void :
 	rng.randomize()
-	if OS.has_feature("web"):
-		qa_local = JavaScriptBridge.eval("location.hostname === '127.0.0.1' || location.hostname === 'localhost'") == true
+	if OS.get_name() == "Web":
+		qa_local = bool(JavaScriptBridge.eval("location.hostname === '127.0.0.1' || location.hostname === 'localhost'", true))
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string("res://cards.json"))
 	if parsed is Array:
 		records = parsed
@@ -517,7 +519,7 @@ func pack_card_fan(center: Vector2, tint: Color) -> void:
 		launch.tween_callback(card.queue_free)
 		light_sweep(card, tint, 0.62, 0.44)
 
-func case_stats(parent: Control, record: Dictionary, rect: Rect2, compact: bool = false) -> Control:
+func case_stats(parent: Control, record: Dictionary, rect: Rect2, compact: bool = false, finish: int = 0) -> Control:
 	var panel := Panel.new()
 	parent.add_child(panel)
 	panel.position = rect.position
@@ -525,17 +527,18 @@ func case_stats(parent: Control, record: Dictionary, rect: Rect2, compact: bool 
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.035, 0.055, 0.085, 0.96)
-	style.border_color = Color("7c91ac")
+	style.border_color = COLORS[clampi(finish, 0, 3)].darkened(0.20)
 	style.set_border_width_all(1)
+	style.border_width_top = 3
 	style.set_corner_radius_all(5)
 	panel.add_theme_stylebox_override("panel", style)
 	var rows: Array = record.get("stats", [])
-	var w := (rect.size.x - 18.0) / maxf(1.0, float(rows.size()))
+	var w := (rect.size.x - 24.0) / maxf(1.0, float(rows.size()))
 	for i in range(rows.size()):
 		var stat: Dictionary = rows[i]
-		var label := text_at(panel, str(stat.label), Rect2(9 + w * i, 3, w - 7, 23), 12 if compact else 15, Color("b3c0d4"))
+		var label := text_at(panel, str(stat.label), Rect2(12 + w * i, 5, w - 12, 22), 12 if compact else 15, Color("b3c0d4"))
 		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		var value := text_at(panel, str(stat.value), Rect2(9 + w * i, 25, w - 7, rect.size.y - 29), 19 if compact else 23, Color("ffe0ac"))
+		var value := text_at(panel, str(stat.value), Rect2(12 + w * i, 26, w - 12, rect.size.y - 30), 18 if compact else 23, COLORS[clampi(finish,0,3)].lightened(0.25))
 		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		value.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	return panel
@@ -657,35 +660,85 @@ func preview_finish(card: TextureRect, finish: int, is_active: bool) -> void:
 	motion.tween_interval(0.20)
 	preview_motion = motion
 
+func spectrum_scan(parent: Control, target: Control, tint: Color, duration: float, tier: int) -> void:
+	var overlay := ColorRect.new()
+	parent.add_child(overlay)
+	overlay.position = target.position
+	overlay.size = target.size
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if scan_shader == null:
+		scan_shader = Shader.new()
+		scan_shader.code = """shader_type canvas_item;
+render_mode blend_add;
+uniform vec4 tint : source_color;
+uniform float phase = 0.0;
+uniform float tier = 1.0;
+void fragment(){
+	vec2 p=UV;
+	float fade=sin(phase*3.14159);
+	float y=abs(p.y-phase);
+	float laser=exp(-y*160.0);
+	float trail=exp(-y*18.0)*step(p.y,phase);
+	float grid=pow(abs(sin(p.x*48.0)),28.0)*trail;
+	float edges=exp(-min(p.x,1.0-p.x)*85.0)+exp(-min(p.y,1.0-p.y)*85.0);
+	float crossline=exp(-abs(p.x-0.5)*120.0)*trail;
+	float a=(laser*0.55+trail*0.14+grid*0.12+edges*0.16+crossline*0.12)*fade*(0.7+tier*0.09);
+	COLOR=vec4(tint.rgb,a);
+}"""
+	var mat := ShaderMaterial.new()
+	mat.shader = scan_shader
+	mat.set_shader_parameter("tint", tint)
+	mat.set_shader_parameter("tier", float(tier))
+	overlay.material = mat
+	var scan := overlay.create_tween()
+	scan.tween_method(func(v: float): mat.set_shader_parameter("phase", v), 0.0, 1.0, duration)
+	scan.tween_callback(overlay.queue_free)
+
+func tier_name(finish: int) -> String:
+	return ["STANDARD ARCHIVAL", "SPECTRAL SCAN", "GOLD AUTHENTICATION", "CRIMSON SPECTRUM"][finish]
+
 func dossier_walkout(record: Dictionary, finish: int, top: float) -> void:
+	cinematic_count += 1
 	var panel := box(ui, 0, 0, W, H)
-	var backdrop := pic(panel, "stage_gold" if finish == 2 else "stage_crimson", Rect2(0, 0, W, H), true)
+	var backdrop := pic(panel, ["vault", "stage_blue", "stage_gold", "stage_crimson"][finish], Rect2(0, 0, W, H), true)
 	backdrop.modulate = Color(0.45, 0.45, 0.49)
-	var frame_w := minf(W * 0.73, H * 0.45)
+	var frame_w := minf(W * 0.65, H * 0.40)
 	var frame_h := frame_w / 0.74
-	var y := maxf(64, (H - frame_h) / 2 - 20)
+	var y := maxf(88, (H - frame_h) / 2 - (92 if portrait_layout else 32))
 	var card := pic(panel, "back", Rect2((W - frame_w) / 2, y, frame_w, frame_h))
 	card.pivot_offset = card.size / 2
 	card.scale = Vector2(0.80, 0.80)
 	card.modulate.a = 0.0
 	backdrop.pivot_offset = backdrop.size / 2.0
 	backdrop.scale = Vector2(1.18, 1.18)
-	var heading := text_at(panel, "CLASSIFIED ARCHIVE  /  " + FINISHES[finish], Rect2(0, 13, W, 45), 23, COLORS[finish], true)
-	var hint := text_at(panel, "", Rect2(0, H - 108, W, 44), 31, Color.WHITE, true)
-	var detail_label := text_at(panel, "", Rect2(0, H - 58, W, 38), 20, COLORS[finish], true)
+	var heading := text_at(panel, tier_name(finish), Rect2(0, 13, W, 45), 23, COLORS[finish], true)
+	var hint := text_at(panel, "", Rect2(16, H - (258 if portrait_layout else 162), W - 32, 50), 30, Color.WHITE, true)
+	hint.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var detail_label := text_at(panel, "", Rect2(16, H - (205 if portrait_layout else 110), W - 32, 35), 20, COLORS[finish], true)
+	detail_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	var enter := panel.create_tween().set_parallel(true)
 	enter.tween_property(card, "scale", Vector2.ONE, 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	enter.tween_property(card, "modulate:a", 1.0, 0.45)
 	enter.tween_property(backdrop, "scale", Vector2(1.02, 1.02), 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	layer_sound(2, -10.0, 0.63 if finish == 3 else 0.82)
 	await enter.finished
+	spectrum_scan(panel, card, COLORS[finish], 0.65 + finish * 0.15, finish)
+	energy_burst(panel, card.position + card.size * 0.5, COLORS[finish], finish, 0.9, 1.0)
 	light_sweep(card, COLORS[finish], 0.72, 0.75)
 	hint.text = str(record.get("year", "")).to_upper()
 	play_sound(1)
-	await get_tree().create_timer(0.40).timeout
+	await get_tree().create_timer(0.25 + finish * 0.10).timeout
 	detail_label.text = str(record.get("loc", "")).to_upper()
 	play_sound(2)
-	await get_tree().create_timer(0.50 if finish == 2 else 0.78).timeout
+	if finish == 3:
+		var build := panel.create_tween()
+		build.tween_property(card, "rotation", -0.09, 0.22)
+		build.tween_property(card, "rotation", 0.07, 0.22)
+		build.tween_property(card, "rotation", 0.0, 0.19)
+		energy_burst(panel, card.position + card.size * 0.5, COLORS[finish], 3, 0.8, 1.0)
+		layer_sound(2, -10.0, 0.54)
+		await build.finished
+	await get_tree().create_timer(0.18 if finish == 1 else (0.45 if finish == 2 else 0.65)).timeout
 	hint.text = str(record.get("case", "")).to_upper()
 	hint.add_theme_font_size_override("font_size", 28 if portrait_layout else 36)
 	var turn := panel.create_tween()
@@ -700,8 +753,17 @@ func dossier_walkout(record: Dictionary, finish: int, top: float) -> void:
 	play_sound(finish + 1)
 	await impact.finished
 	energy_burst(panel, card.position + card.size * 0.5, COLORS[finish], finish, 1.15)
+	if finish >= 2:
+		var recoil := panel.create_tween()
+		recoil.tween_property(backdrop, "scale", Vector2(1.09,1.09), 0.16).set_trans(Tween.TRANS_QUAD)
+		recoil.tween_property(backdrop, "scale", Vector2(1.02,1.02), 0.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	var stat_w := minf(W - 40.0, 580.0)
+	var stats := case_stats(panel, record, Rect2((W-stat_w)*0.5, H - (157 if portrait_layout else 70), stat_w, 70 if portrait_layout else 62), true, finish)
+	stats.modulate.a = 0.0
+	var fade_stats := stats.create_tween()
+	fade_stats.tween_property(stats, "modulate:a", 1.0, 0.32)
 	light_sweep(card, COLORS[finish], 0.85, 0.8)
-	await get_tree().create_timer(0.85).timeout
+	await get_tree().create_timer(0.70 + finish * 0.22).timeout
 	var leave := panel.create_tween()
 	leave.tween_property(panel, "modulate:a", 0.0, 0.28)
 	await leave.finished
@@ -829,7 +891,7 @@ func reveal_one() -> void :
 		anticipation.tween_property(hero, "rotation", 0.025, 0.32).set_trans(Tween.TRANS_SINE)
 		await anticipation.finished
 		await get_tree().create_timer(0.18 + f * 0.22).timeout
-	if f >= 2:
+	if f >= 1:
 		await dossier_walkout(find_record(str(d.id)), f, 0.0)
 	var flip: = create_tween().set_parallel(true)
 	flip.tween_property(hero, "scale:x", 0.025, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
@@ -867,7 +929,7 @@ func reveal_one() -> void :
 		hero.scale = Vector2(0.82, 0.82)
 		hero.position.y -= 25
 	var stats_x := (W - stats_w) * 0.5 if portrait_layout else 18.0
-	var stat_panel := case_stats(ui, stat_record, Rect2(stats_x, stats_y, stats_w, 75 if portrait_layout else 78), true)
+	var stat_panel := case_stats(ui, stat_record, Rect2(stats_x, stats_y, stats_w, 75 if portrait_layout else 78), true, f)
 	stat_panel.modulate.a = 0.0
 	var stat_tween := stat_panel.create_tween()
 	stat_tween.tween_property(stat_panel, "modulate:a", 1.0, 0.26)
@@ -1202,9 +1264,9 @@ func _show_detail(id: String, finish: int = -1) -> void:
 	var desc := text_at(shade, str(r.description), Rect2(tx, ty + 79, tw, 66 if portrait_layout else 110), 17 if portrait_layout else 18, Color("dce4ef"))
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	if portrait_layout:
-		case_stats(shade, r, Rect2(tx, ty + 146, tw, 66), true)
+		case_stats(shade, r, Rect2(tx, ty + 146, tw, 66), true, detail_finish)
 	else:
-		case_stats(shade, r, Rect2(x, ch + 42, W * 0.36, 84), true)
+		case_stats(shade, r, Rect2(x, ch + 42, W * 0.36, 84), true, detail_finish)
 	var tab_y := ty + (222 if portrait_layout else 200)
 	text_at(shade, "FINISH COLLECTION  /  %d OF 4" % (owned[id].finishes.size() if owned.has(id) else 0), Rect2(tx, tab_y, tw, 30), 17, Color("e8c082"))
 	var bw := (tw - 12) / 4
@@ -1224,10 +1286,11 @@ func _show_detail(id: String, finish: int = -1) -> void:
 		text_at(shade, "BALANCE  %d CR  •  GUARANTEED FINISH" % credits, Rect2(tx, tab_y + 174, tw, 28), 15, Color("b5c0cf"))
 	var art_label := text_at(shade, str(r.get("artwork_type", "Historical record")), Rect2(tx, H - 178, tw, 42), 15, Color("b5c0cf"))
 	art_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var source_width := minf(tw, 300.0) if not r.has("photo_source") else (tw - 8.0) / 2.0
+	var source_width := (tw - 16.0) / 3.0 if r.has("photo_source") else (tw - 8.0) / 2.0
 	button(shade, "READ SOURCE", Rect2(tx, H - 125, source_width, 50), func(): OS.shell_open(r.url))
+	button(shade, "STAT SOURCE", Rect2(tx + source_width + 8, H - 125, source_width, 50), func(): OS.shell_open(str(r.get("stats_source", r.url))))
 	if r.has("photo_source"):
-		button(shade, "PHOTO CREDIT", Rect2(tx + source_width + 8, H - 125, source_width, 50), func(): OS.shell_open(r.photo_source))
+		button(shade, "PHOTO CREDIT", Rect2(tx + (source_width + 8) * 2, H - 125, source_width, 50), func(): OS.shell_open(r.photo_source))
 	var close := button(shade, "CLOSE", Rect2(tx, H - 62, minf(tw, 300), 48), close_detail)
 	close.grab_focus()
 
@@ -1287,7 +1350,7 @@ func layer_sound(n: int, gain: float, pitch: float) -> void:
 		player.play()
 
 func publish_qa() -> void:
-	if not OS.has_feature("web"): return
+	if OS.get_name() != "Web" or not qa_local: return
 	var targets := {}
 	for key in ["primary", "RevealAll"]:
 		var control: Control = primary if key == "primary" else ui.find_child(key, true, false)
@@ -1316,6 +1379,7 @@ func _exit_tree() -> void:
 	cache.clear()
 	foil_shader = null
 	impact_shader = null
+	scan_shader = null
 
 func _unhandled_input(event: InputEvent) -> void :
 	if event.is_action_pressed("ui_cancel"):
