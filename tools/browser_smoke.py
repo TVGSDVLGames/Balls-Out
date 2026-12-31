@@ -10,7 +10,7 @@ report=[]
 def snapshot(page):
     return page.evaluate("window.__caseArchiveQA")
 def wait(page,condition):
-    page.wait_for_function("() => {const q=window.__caseArchiveQA; return !!q && ("+condition+")}",timeout=90000)
+    page.wait_for_function("() => {const q=window.__caseArchiveQA; return !!q && ("+condition+")}",timeout=45000)
     return snapshot(page)
 def click(page,key):
     q=snapshot(page)
@@ -22,11 +22,21 @@ def run(browser,name,w,h,mobile):
     context=browser.new_context(viewport={"width":w,"height":h},has_touch=mobile,is_mobile=mobile,device_scale_factor=1)
     page=context.new_page()
     messages=[]
-    page.on("console",lambda m: messages.append({"type":m.type,"text":m.text}))
+    def console(m):
+        messages.append({"type":m.type,"text":m.text})
+        if "CASE_ARCHIVE_QA " in m.text:
+            try:
+                q=json.loads(m.text.split("CASE_ARCHIVE_QA ",1)[1])
+                page.evaluate("(q)=>window.__caseArchiveQA=q",q)
+            except Exception as e:
+                print("QA console bridge:",str(e),flush=True)
+        elif m.type=="error":
+            print("BROWSER ERROR:",m.text,flush=True)
+    page.on("console",console)
     page.on("pageerror",lambda e: messages.append({"type":"pageerror","text":str(e)}))
     try:
         page.goto(url,wait_until="domcontentloaded",timeout=60000)
-        initial=wait(page,"q.version === '1.0' && q.state === 'shop' && q.credits === 1500")
+        initial=wait(page,"q.version === '2.0 P01' && q.state === 'shop' && q.credits === 1500")
         assert initial["portrait"]==mobile,(name,initial)
         assert page.evaluate("crossOriginIsolated"),"Production isolation failed"
         page.screenshot(path=str(out/f"{name}-shop.png"))
@@ -52,6 +62,10 @@ def run(browser,name,w,h,mobile):
         if errors: raise RuntimeError(str(errors))
         report.append({"viewport":name,"status":"passed","initial":initial,"result":result,"restored":restored,"messages":messages})
         print("PASS:",name,"production launcher, purchase, individual reveal, reveal all, results, two reloads",flush=True)
+    except Exception:
+        page.screenshot(path=str(out/f"{name}-failure.png"))
+        print("FAILURE STATE:",name,page.url,snapshot(page),json.dumps(messages[-30:]),flush=True)
+        raise
     finally:
         context.close()
 with sync_playwright() as p:
