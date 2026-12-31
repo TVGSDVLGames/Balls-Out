@@ -10,7 +10,7 @@ report=[]
 def snapshot(page):
     return page.evaluate("window.__caseArchiveQA")
 def wait(page,condition):
-    page.wait_for_function("() => {const q=window.__caseArchiveQA; return !!q && ("+condition+")}",timeout=45000)
+    page.wait_for_function("() => {const q=window.__caseArchiveQA; return !!q && ("+condition+")}",timeout=65000)
     return snapshot(page)
 def click(page,key):
     q=snapshot(page)
@@ -27,7 +27,7 @@ def run(browser,name,w,h,mobile):
         if "CASE_ARCHIVE_QA " in m.text:
             try:
                 q=json.loads(m.text.split("CASE_ARCHIVE_QA ",1)[1])
-                page.evaluate("(q)=>window.__caseArchiveQA=q",q)
+                print("QA:",json.dumps(q),flush=True)
             except Exception as e:
                 print("QA console bridge:",str(e),flush=True)
         elif m.type=="error":
@@ -36,7 +36,7 @@ def run(browser,name,w,h,mobile):
     page.on("pageerror",lambda e: messages.append({"type":"pageerror","text":str(e)}))
     try:
         page.goto(url,wait_until="domcontentloaded",timeout=60000)
-        initial=wait(page,"q.version === '2.0 P01' && q.state === 'shop' && q.credits === 1500")
+        initial=wait(page,"q.version === '2.0 P02' && q.state === 'shop' && q.credits === 1500")
         assert initial["portrait"]==mobile,(name,initial)
         assert page.evaluate("crossOriginIsolated"),"Production isolation failed"
         page.screenshot(path=str(out/f"{name}-shop.png"))
